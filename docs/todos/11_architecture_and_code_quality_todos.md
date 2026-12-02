@@ -9,7 +9,8 @@ IDs match that file.
 > Tier 1 (ARCH3-2/3/4/5) shipped in the second batch (2026-11-24), along
 > with ARCH3-7, ARCH3-10 and ARCH3-15. Batch 3 (2026-11-25) shipped
 > ARCH3-6, ARCH3-8 and ARCH3-17. Batch 4 (2026-11-26) shipped ARCH3-16.
-> **Still open:** the Tier 3 refactors (ARCH3-11/12/13) and ARCH3-18.
+> Batch 5 (2026-12-02) shipped the Tier 3 refactors (ARCH3-11/12/13)
+> and ARCH3-18. **Nothing left open.**
 
 ---
 
@@ -145,15 +146,40 @@ IDs match that file.
 
 ## Tier 3 — Structural refactors (each its own PR)
 
-- [ ] **ARCH3-11 — `OpenFGAConnection` (shared pool, credentials,
+- [x] **ARCH3-11 — `OpenFGAConnection` (shared pool, credentials,
   timeouts, retries) plus `with_store()` views; eviction no longer closes
   shared state.** Unblocks `10`'s SEC3-5.
-- [ ] **ARCH3-12 — A single `ModelLifecycle` service used by the CLI,
+  Shipped (batch 5): `OpenFGAConnection` owns one `httpx.AsyncClient` with
+  its credentials, timeouts, retries and list-objects limits.
+  `.client(store_id, model_id)` returns a non-owning `with_store()` view.
+  `aclose()` on a view is a no-op, so evicting a tenant from
+  `MultiTenantAuthz` only flushes its audit writes. `TenantManager`,
+  `MigrationManager`, `MultiTenantAuthz`, the CLI and the control plane
+  each take one connection (the control plane shares it, and reuses it
+  for the RBAC store when URL and credentials match).
+- [x] **ARCH3-12 — A single `ModelLifecycle` service used by the CLI,
   `TenantManager`, `MigrationManager` and the control-plane routes;
   validator on; cache invalidation after sync.**
-- [ ] **ARCH3-13 — Make `ModelRegistry` real (per-tenant model pinning)
+  Shipped (batch 5): `core/model_lifecycle.py` provides `build()`,
+  `plan()` (dry run) and `sync()`. `sync()` validates the model
+  (`DefaultModelValidator`, now on by default), uploads only on change
+  or `force`, sets `client.model_id`, records the registry pin and a
+  model version, and purges the store's cached decisions
+  (`delete_by_prefix(f"{store_id}:")`). `ModelSync`, the CLI, both
+  managers, the control-plane model routes (including rollback) and
+  the RBAC-model sync all delegate to it. `Authz.sync_model()` purges
+  its engine cache via the new `AuthzEngine.purge_cache()`.
+- [x] **ARCH3-13 — Make `ModelRegistry` real (per-tenant model pinning)
   or remove it, along with `MultiTenantAuthz(model_id=)`; fix the
   README.**
+  Shipped (batch 5), the "make it real" option: `MultiTenantAuthz(
+  model_registry=...)` pins each tenant's client to its registered model
+  ID and refreshes the pin every `pin_refresh_interval` seconds (60 by
+  default). If a refresh fails, the error is logged and the last pin is
+  kept. Every sync records the pin, unchanged syncs included.
+  `MultiTenantAuthz(model_id=)` is deprecated (`DeprecationWarning`). The
+  README multi-tenancy snippet now shows the connection and the
+  registry.
 - [x] **ARCH3-15 — Fold into `12`'s REL3-7.**
   Done with `12`'s REL3-7: `/readyz` probes the product OpenFGA (and the
   RBAC one when it's a different URL) through dedicated no-retry probe
@@ -184,5 +210,21 @@ IDs match that file.
   `__version__`; `migrate_command` is split into per-step helpers, and
   the Postgres builder no longer leaks a pool when the second connect
   fails.
-- [ ] **ARCH3-18 — Panel: generated types from OpenAPI response models;
+- [x] **ARCH3-18 — Panel: generated types from OpenAPI response models;
   reads off Server Actions; no raw error messages to the browser.**
+  Shipped (batch 5):
+  - All control-plane routes declare a pydantic `response_model`
+    (`control_plane/responses.py`).
+  - `scripts/export_openapi.py` writes `control-panel/openapi.json`, and
+    `pnpm gen:types` (openapi-typescript) turns it into
+    `src/lib/api-schema.ts`. `lib/types.ts` is now aliases over the
+    generated types.
+  - `make openapi` regenerates both files. `make openapi-check`,
+    `make panel-types-check` and two CI steps fail when either is
+    stale.
+  - Job polling, role listing and tuple reads go through Route Handlers
+    (`app/api/migrations/[jobId]`, `app/api/roles`,
+    `app/api/tenants/[tenantId]/tuples`) instead of Server Actions.
+  - `run()` and the read proxies send only 4xx API details to the
+    browser. Network errors and 5xx bodies are logged and replaced
+    (`lib/errors.ts`).

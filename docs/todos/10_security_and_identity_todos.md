@@ -12,7 +12,7 @@ that file.
 > principal. Tier 1 is now fully shipped too: SEC3-6 and SEC3-7 landed
 > in the second batch (2026-11-24). Batch 2 also shipped Tier 2's SEC3-8
 > and all of Tier 3 except SEC3-13. Batch 3 (2026-11-25) shipped SEC3-13.
-> **Still open:** SEC3-5 (blocked on `11`'s ARCH3-11).
+> Batch 5 (2026-12-02) shipped SEC3-5. **Nothing left open.**
 
 ---
 
@@ -153,9 +153,27 @@ that file.
   fail on the old validator. Not done: giving
   `docker/keycloak/realm.json` a separate control-panel client (the docs
   explain how).
-- [ ] **SEC3-5 — OpenFGA auth support plus a shared-unauthenticated
+- [x] **SEC3-5 — OpenFGA auth support plus a shared-unauthenticated
   warning.** Depends on `11`'s ARCH3-11 (a shared connection object to
   carry credentials). Document isolating the RBAC store.
+  Shipped (batch 5):
+  - `clients/openfga_auth.py` adds two auth methods:
+    - `PresharedKeyAuth`.
+    - `ClientCredentialsAuth`: OIDC client credentials. The token is
+      cached until 30 s before expiry, one lock covers concurrent
+      fetches, a 401 triggers one refresh and retry, and errors never
+      carry the secret.
+  - `OpenFGACredentials.from_env(prefix)` reads both methods from the
+    environment.
+  - Clients and connections accept `api_token=` or `auth=`.
+  - The control plane reads `FGA_*`, and optionally
+    `CONTROL_PLANE_FGA_*` for the RBAC store.
+  - At startup it logs a `SECURITY:` warning when the RBAC store shares
+    an unauthenticated OpenFGA with tenant stores, unless
+    `CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA=true`. It is a
+    warning rather than a hard failure so that upgrading doesn't break
+    existing deployments; see `docs/upgrading.md`.
+  - `docs/control_plane.md` documents isolating the RBAC store.
 
 ## Tier 3 — Hardening (small, parallelizable)
 

@@ -97,6 +97,28 @@ export CONTROL_PLANE_OIDC_ISSUER=http://localhost:8081/realms/py-authz
 export CONTROL_PLANE_OIDC_AUDIENCE=py-authz-demo
 ```
 
+If OpenFGA requires authentication, set `FGA_API_TOKEN` (preshared key)
+or `FGA_CLIENT_ID`/`FGA_CLIENT_SECRET`/`FGA_TOKEN_URL` (OIDC client
+credentials, plus optional `FGA_API_AUDIENCE`/`FGA_API_SCOPES`). The RBAC
+store reuses them unless you set its own under the `CONTROL_PLANE_FGA_`
+prefix (same names).
+
+> **Isolate the RBAC store.** The RBAC store decides who may operate the
+> whole deployment. If it lives on the same OpenFGA server as tenant
+> stores and that server is unauthenticated, anything that can reach
+> OpenFGA can grant itself `system#owner`. Either turn on OpenFGA
+> authentication, or point `CONTROL_PLANE_FGA_API_URL` at a separate,
+> network-isolated OpenFGA, ideally with its own
+> `CONTROL_PLANE_FGA_*` credentials. Until then, startup logs a
+> `SECURITY:` warning. `CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA=true`
+> silences it, which is acceptable only for local development.
+
+The control plane opens **one** Postgres pool shared by every store and
+the audit writer: `CONTROL_PLANE_PG_POOL_MIN_SIZE` (default 1) and
+`CONTROL_PLANE_PG_POOL_MAX_SIZE` (default 10). Size it against your
+replica count: `replicas × max_size` must fit under Postgres's
+`max_connections`.
+
 By default the control plane applies pending schema migrations to
 `CONTROL_PLANE_POSTGRES_DSN` on startup (`apply_schema()`: every table this
 library needs, tenant/model/audit plus operators/service_accounts/
@@ -253,6 +275,40 @@ credentials used above (`alice`/`alice` against the bundled dev realm) —
 the break-glass bootstrap fires on this first login exactly like it does
 for the `curl`-driven `GET /auth/me` in step 5, landing you as
 `system#owner`.
+
+### Panel types come from the API's OpenAPI schema
+
+Every route declares a pydantic response model
+(`py_authz/control_plane/responses.py`). The panel's TypeScript types
+are generated from them, so after changing a route's response shape run:
+
+```bash
+make openapi   # writes control-panel/openapi.json and src/lib/api-schema.ts
+```
+
+and commit both files. CI (`make openapi-check`, `make panel-types-check`)
+fails when either is stale.
+
+### Container images
+
+Reference images (REL3-23), built from the repository root:
+
+```bash
+docker build -f docker/control-plane/Dockerfile -t py-authz-control-plane .
+docker build -t py-authz-control-panel control-panel
+```
+
+The API image installs exactly what `uv.lock` pins, runs as uid 10001,
+reports healthy only once `/readyz` passes, and drains in-flight requests
+for 30 s on SIGTERM. To use your own `@ResourceModel` classes, build
+`FROM` it, install your package and set `CONTROL_PLANE_MODEL_MODULE`.
+
+To run both against the dev stack, create the RBAC store (step 3), then:
+
+```bash
+export CONTROL_PLANE_FGA_STORE_ID=... SESSION_SECRET=$(openssl rand -base64 32)
+docker compose --profile app up -d --build
+```
 
 ---
 

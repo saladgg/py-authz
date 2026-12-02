@@ -357,20 +357,29 @@ for one user, build the prefix with `AuthzRequest.identity_prefix(user_id)`.
 
 ```python
 from py_authz import MultiTenantAuthz
+from py_authz.clients.openfga import OpenFGAConnection
+from py_authz.clients.openfga_auth import OpenFGACredentials
 from py_authz.core.tenant_resolver import StoreBackedResolver
-from py_authz.storage.postgres import PostgresTenantStore
+from py_authz.storage.postgres import PostgresModelRegistry, PostgresTenantStore
 
 tenant_store = PostgresTenantStore(dsn=os.environ["TENANT_STORE_CONN"])
+model_registry = PostgresModelRegistry(dsn=os.environ["TENANT_STORE_CONN"])
 await tenant_store.connect()
+await model_registry.connect()
+
+# One HTTP pool and one set of credentials for every tenant's store.
+connection = OpenFGAConnection(
+    os.environ["FGA_API_URL"],
+    auth=OpenFGACredentials.from_env("FGA_").build_auth(),  # None if unauthenticated
+)
 
 mt = MultiTenantAuthz(
-    api_url=os.environ["FGA_API_URL"],
-    # None: each tenant's store evaluates against its own latest model.
-    # A non-None id would be sent for every tenant, but model ids are
-    # per store, so leave this None for multi-tenant use.
-    model_id=None,
+    connection=connection,
     # Resolvers expose `.resolve()`; stores expose `.get()`. Wrap the store.
     tenant_resolver=StoreBackedResolver(tenant_store),
+    # Optional: pin each tenant to the model id its last sync recorded,
+    # instead of "latest in the store" (refreshed every 60 s).
+    model_registry=model_registry,
     tenant_manager=my_manager,  # optional auto-provisioning
 )
 
@@ -378,13 +387,17 @@ authz = await mt.for_tenant("acme-corp")
 await authz.enforce("editor", alice, roadmap)
 ```
 
+`api_url=` still works in place of `connection=` (the instance then owns
+its connection). `model_id=` is deprecated: model ids are per store, so
+one id can't fit every tenant; use `model_registry=` instead.
+
 Apply model migrations across every tenant:
 
 ```python
 from py_authz.core.migrations_manager import MigrationManager
 
 manager = MigrationManager(
-    api_url=os.environ["FGA_API_URL"],
+    connection=connection,  # or api_url=...
     tenant_store=my_tenant_store,  # e.g. PostgresTenantStore
     model_registry=my_model_registry,  # e.g. PostgresModelRegistry
 )

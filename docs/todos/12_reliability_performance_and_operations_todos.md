@@ -9,8 +9,8 @@ IDs match that file.
 > the same workflow. Second batch (2026-11-24): REL3-2, REL3-4, REL3-5 and
 > REL3-18, then Tiers 1–2 in full and REL3-15/17 (partly). Batch 4
 > (2026-11-26/27) shipped REL3-10, REL3-16, REL3-19, REL3-24 and the
-> rest of REL3-15 and REL3-17. **Still open:** REL3-23 (images/compose)
-> and REL3-14's shared pool.
+> rest of REL3-15 and REL3-17. Batch 5 (2026-12-02) shipped REL3-14's
+> shared pool and REL3-23. **Nothing left open.**
 
 ---
 
@@ -111,8 +111,11 @@ IDs match that file.
   configurable max (`CONTROL_PLANE_PG_POOL_MIN_SIZE`/`MAX_SIZE`, default
   1/5), down from about 60 fixed connections. `apply_schema` uses one
   connection, and `CONTROL_PLANE_APPLY_SCHEMA` can turn startup DDL off.
-  Not done: one pool shared across all eight stores, which needs pool
-  injection in each store class.
+  Batch 5 finished it: every Postgres-backed store and the audit
+  writer/query accept an injected `pool=` (an injected pool is never
+  closed by the store). The control plane opens one shared asyncpg pool
+  (default max 10, `command_timeout=5`) and passes it to all of them,
+  then closes it last.
 - [x] **REL3-8 — Flush audit on `aclose()`/teardown before closing the
   logger.**
   Shipped: `Authz.aclose(flush_audit_timeout=5)` flushes background
@@ -206,8 +209,21 @@ IDs match that file.
   3.13/3.14 matrix: all 729 unit tests were run on 3.14 locally first
   and pass. Install also uses `uv sync --locked` (part of `10`'s
   SEC3-15), and `uv.lock` was refreshed (it was stale at 1.5.0).
-- [ ] **REL3-23 — Persistent OpenFGA datastore, Postgres volume, pinned
+- [x] **REL3-23 — Persistent OpenFGA datastore, Postgres volume, pinned
   Keycloak; reference Dockerfiles (API + panel) with compose services.**
+  Shipped (batch 5):
+  - `docker/control-plane/Dockerfile`: multi-stage build with
+    `uv sync --locked`, non-root (uid 10001), a `/readyz` healthcheck
+    and a 30 s graceful shutdown.
+  - `control-panel/Dockerfile`: Next `standalone` output, running as
+    `node`.
+  - Compose:
+    - OpenFGA uses the Postgres datastore, with an `openfga-migrate`
+      step and an init script that creates its database.
+    - Postgres data is on a named volume, and Keycloak is pinned to
+      26.0.8.
+    - An `app` profile runs both images.
+  - Both images were built and smoke-tested locally.
 - [x] **REL3-24 — `deque` metrics, an optional Prometheus exporter,
   request id in logs.**
   Partly shipped (batch 3): `Metrics.observe()` uses `deque(maxlen)`;

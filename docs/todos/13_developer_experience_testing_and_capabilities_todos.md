@@ -102,12 +102,41 @@ IDs match that file.
 
 ## Tier 3 — Control-panel UX
 
-- [ ] **DX3-13 — Error boundaries, loading states, 401 → logout, guarded
+- [x] **DX3-13 — Error boundaries, loading states, 401 → logout, guarded
   JSON parse.**
-- [ ] **DX3-14 — Surface API errors; real pagination and totals.**
-- [ ] **DX3-15 — Mobile navigation sheet.**
-- [ ] **DX3-16 — Label associations, `aria-current`, move `shadcn` to
+  Shipped (batch 5):
+  - `apiFetch` wraps network failures and non-JSON bodies in `ApiError`.
+  - A 401 from `/auth/me` sends the browser to `/login` with a "session
+    expired" notice. Other failures in the layout reach `app/error.tsx`.
+  - Error boundaries: `(app)/error.tsx` and `app/error.tsx` offer retry
+    and sign-out; `global-error.tsx` covers the root layout.
+  - Added `not-found.tsx` and an `(app)/loading.tsx` skeleton.
+- [x] **DX3-14 — Surface API errors; real pagination and totals.**
+  Shipped (batch 5):
+  - `lib/load.ts` replaces `.catch(() => ({ items: [] }))`. A failure
+    becomes an inline `LoadError` with a role hint on 403.
+  - It calls `unstable_rethrow`, so Next's `redirect()` and its
+    dynamic-rendering bailout still propagate. The old catches had
+    swallowed both.
+  - Every tenant store can count tenants, and the list route returns
+    `total`.
+  - Tenants page: offset pagination with "x–y of N".
+  - Dashboard: the tenant count comes from `total`, so it is no longer
+    capped at 1000.
+  - Tenant pickers page through every tenant instead of stopping at 500.
+  - Audit log: keyset cursors (REL3-15).
+- [x] **DX3-15 — Mobile navigation sheet.**
+  Shipped (batch 5): a header menu button opens `NavSidebar` in a
+  left-hand Sheet below `md`, and it closes on navigation.
+- [x] **DX3-16 — Label associations, `aria-current`, move `shadcn` to
   devDependencies, `engines`.**
+  Shipped (batch 5):
+  - Every form label is associated with its control.
+  - The scopes checkbox group has a label.
+  - Nav links set `aria-current="page"`.
+  - `@types/node` is `^22` and `engines.node` is `>=22`, matching CI and
+    the image.
+  - `shadcn` was already a devDependency.
 
 ## Tier 4 — New capabilities (each needs a short design note first)
 
