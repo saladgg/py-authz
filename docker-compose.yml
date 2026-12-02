@@ -10,6 +10,14 @@
 # Postgres backs PostgresTenantStore/PostgresModelRegistry/
 # PostgresAuditLogger — schema applied via py_authz.storage.schema.
 # apply_schema(), not by this compose file.
+# State persists across restarts (REL3-23): OpenFGA keeps its stores in
+# its own `openfga` database on this Postgres (created on first boot by
+# docker/postgres/, tables by `openfga-migrate`), and Postgres keeps its
+# data in the `postgres-data` volume. `docker compose down -v` resets it.
+#
+# The `app` profile adds the control-plane API and the control panel,
+# built from the reference Dockerfiles:
+#   docker compose --profile app up -d --build
 
 services:
   openfga:
@@ -20,11 +28,18 @@ services:
     image: openfga/openfga:v1.19.0
     container_name: openfga
     command: run
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
     ports:
       - "8082:8080" # Host: 8082 → OpenFGA HTTP API
       - "8083:8081" # Host: 8083 → gRPC API
       - "3000:3000" # Host: 3000 → Playground UI
     environment:
+      # Postgres, not the in-memory default: a restart used to wipe every
+      # store, including the control plane's RBAC store (REL3-23).
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://py_authz:py_authz@postgres:5432/openfga?sslmode=disable
       OPENFGA_PLAYGROUND_ENABLED: "true"
       OPENFGA_HTTP_CORS_ENABLED: "true"
       OPENFGA_HTTP_CORS_ALLOWED_ORIGINS: "https://play.fga.dev,http://localhost:3000,http://127.0.0.1:3000,http://localhost"
@@ -41,8 +56,21 @@ services:
       retries: 12
       start_period: 10s
 
+  openfga-migrate:
+    # Creates/upgrades OpenFGA's tables, then exits; `openfga` waits for it.
+    image: openfga/openfga:v1.19.0
+    container_name: openfga-migrate
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://py_authz:py_authz@postgres:5432/openfga?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0
+    # Patch-pinned like every other image here (SEC2-9, REL3-23).
+    image: quay.io/keycloak/keycloak:26.0.8
     container_name: keycloak
     command: ["start-dev", "--import-realm"]
     environment:
@@ -93,9 +121,74 @@ services:
       - "5433:5432" # Host: 5433 → Postgres (avoids colliding with a
                     # locally installed Postgres, which commonly already
                     # owns 5432)
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U py_authz"]
       interval: 5s
       timeout: 5s
       retries: 12
       start_period: 10s
+
+  # ----------------------------------------------------------------
+  # Reference app images (REL3-23), only with `--profile app`.
+  #
+  # Both use host networking so they reach the stack through the same
+  # localhost ports as `make run-control-plane`/`make panel-dev`: the
+  # Keycloak issuer in tokens is http://localhost:8081, which must be
+  # resolvable by the services that validate them and by the browser
+  # alike. (Linux; on Docker Desktop enable host networking.) In a real
+  # deployment, give Keycloak a fixed public hostname instead.
+  #
+  # Create the RBAC store first and export CONTROL_PLANE_FGA_STORE_ID
+  # (and CONTROL_PLANE_BREAK_GLASS_SUBJECT, SESSION_SECRET) — see
+  # docs/control_plane.md.
+  # ----------------------------------------------------------------
+  control-plane:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: docker/control-plane/Dockerfile
+    image: py-authz-control-plane:dev
+    container_name: control-plane
+    network_mode: host
+    environment:
+      FGA_API_URL: http://localhost:8082
+      CONTROL_PLANE_FGA_STORE_ID: ${CONTROL_PLANE_FGA_STORE_ID:-}
+      CONTROL_PLANE_POSTGRES_DSN: postgres://py_authz:py_authz@localhost:5433/py_authz
+      CONTROL_PLANE_REDIS_URL: redis://localhost:6380/0
+      CONTROL_PLANE_OIDC_ISSUER: http://localhost:8081/realms/py-authz
+      CONTROL_PLANE_OIDC_AUDIENCE: py-authz-demo
+      CONTROL_PLANE_BREAK_GLASS_SUBJECT: ${CONTROL_PLANE_BREAK_GLASS_SUBJECT:-}
+      # Dev only: the dev OpenFGA is unauthenticated (see SEC3-5).
+      CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA: "true"
+    depends_on:
+      openfga:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
+  control-panel:
+    profiles: ["app"]
+    build:
+      context: ./control-panel
+    image: py-authz-control-panel:dev
+    container_name: control-panel
+    network_mode: host
+    environment:
+      CONTROL_PLANE_API_URL: http://localhost:8000
+      OIDC_ISSUER: http://localhost:8081/realms/py-authz
+      OIDC_CLIENT_ID: py-authz-demo
+      OIDC_REDIRECT_URI: http://localhost:3001/api/auth/callback
+      SESSION_SECRET: ${SESSION_SECRET:-}
+    depends_on:
+      control-plane:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
