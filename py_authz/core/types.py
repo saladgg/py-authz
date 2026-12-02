@@ -1,6 +1,9 @@
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from py_authz.modeling.conditions import ConditionRef
 
 
 class Consistency(StrEnum):
@@ -92,9 +95,18 @@ class ContextualTuple:
     user: str
     relation: str
     object: str
+    #: Makes this a conditional tuple (DX3-17), e.g. `non_expired.ref(...)`.
+    condition: "ConditionRef | None" = None
 
-    def to_fga(self) -> dict[str, str]:
-        return {"user": self.user, "relation": self.relation, "object": self.object}
+    def to_fga(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "user": self.user,
+            "relation": self.relation,
+            "object": self.object,
+        }
+        if self.condition is not None:
+            payload["condition"] = self.condition.to_fga()
+        return payload
 
 
 @dataclass(frozen=True)

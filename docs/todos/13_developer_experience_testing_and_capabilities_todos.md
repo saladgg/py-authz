@@ -140,8 +140,24 @@ IDs match that file.
 
 ## Tier 4 — New capabilities (each needs a short design note first)
 
-- [ ] **DX3-17 — Conditions, wildcards and usersets in the modeling DSL
-  and in grants.** Blocked on `11`'s ARCH3-3 and ARCH3-6.
+- [x] **DX3-17 — Conditions, wildcards and usersets in the modeling DSL
+  and in grants.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-17-conditions.md`](../design/dx3-17-conditions.md).
+  ARCH3-6 had already added wildcard and userset subjects (generator and
+  testkit). This adds conditions:
+  - `Condition(name, expression, parameters)` with typed parameters
+    (`timestamp`, `list<string>`, ...). `cond.on("user")` in `subjects=`
+    emits `{"type": "user", "condition": ...}` and the model's
+    `conditions` block. Undeclared or conflicting conditions are
+    rejected, and the validator checks condition references.
+  - `Authz.grant(..., condition=cond.ref(**context))`, conditional
+    entries in `grant_many`, and `ContextualTuple(condition=)`.
+  - Testkit: tuples keep their condition, and strict mode matches
+    `user with cond`. `condition_evaluators=` supplies Python stand-ins
+    for CEL. Without one, it raises; a missing parameter is rejected
+    as OpenFGA rejects it.
+  - Unit tests, plus a live test against real OpenFGA.
 - [ ] **DX3-18 — Django/DRF, Flask and ASGI adapters on top of
   `SyncAuthz`.** Blocked on `11`'s ARCH3-2.
 - [x] **DX3-19 — Consistency, ListUsers, BatchCheck, Expand,

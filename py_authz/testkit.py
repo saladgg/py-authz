@@ -25,8 +25,15 @@ but strict mode is what caught — after the fact — that the control
 plane's service-account principals used a subject type its own RBAC
 model never declared (SEC3-3). Prefer it in new tests.
 
-It does NOT implement the full OpenFGA evaluation engine (no conditions/ABAC,
-no nested intersection/difference beyond one level). For anything more
+Conditions (DX3-17): tuples remember their condition, and strict mode
+checks a conditional write against a ``cond.on("user")`` subject. CEL is not
+evaluated here: pass ``condition_evaluators={"non_expired": lambda ctx:
+...}``, called with the request's ``context`` merged under the tuple's own
+(the tuple's values win, as in OpenFGA). A conditional tuple with no
+evaluator raises ``ConfigurationError``.
+
+It does NOT implement the full OpenFGA evaluation engine (no CEL, no nested
+intersection/difference beyond one level). For anything more
 elaborate, spin up a real OpenFGA instance — this fake covers the common
 RBAC (+ hierarchy/intersection/exclusion) patterns that dominate unit-test
 surface area.
@@ -34,12 +41,39 @@ surface area.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
 from py_authz.api import Authz
 from py_authz.core.enforcement import AuthzEngine
-from py_authz.core.exceptions import UpstreamRequestRejected
+from py_authz.core.exceptions import ConfigurationError, UpstreamRequestRejected
 from py_authz.modeling.base import Relation, ResourceModel, from_parent_pairs
 from py_authz.modeling.registry import ResourceModelRegistry
 from py_authz.modeling.registry import registry as default_registry
+
+_Key = tuple[str, str, str]
+ConditionEvaluator = Callable[[dict[str, Any]], bool]
+
+
+def _key(t: dict) -> _Key:
+    return (t["user"], t["relation"], t["object"])
+
+
+@dataclass
+class _Eval:
+    """One query's inputs: contextual tuples (key -> condition or None)
+    and the request `context`."""
+
+    extra: dict[_Key, dict | None] = field(default_factory=dict)
+    context: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def build(cls, contextual_tuples: list[dict] | None, context: dict | None) -> _Eval:
+        return cls(
+            extra={_key(t): t.get("condition") for t in contextual_tuples or []},
+            context=dict(context or {}),
+        )
 
 
 class InMemoryFGAClient:
@@ -58,6 +92,7 @@ class InMemoryFGAClient:
         model_id: str | None = "in-memory-model",
         model_registry: ResourceModelRegistry | None = None,
         strict: bool = False,
+        condition_evaluators: Mapping[str, ConditionEvaluator] | None = None,
     ):
         # Widened to `str | None` (never actually `None` here, since
         # `store_id`'s own parameter default is `"in-memory"`) to
@@ -68,6 +103,8 @@ class InMemoryFGAClient:
         self.model_id = model_id
         self._registry = model_registry or default_registry
         self._tuples: set[tuple[str, str, str]] = set()
+        self._conditions: dict[_Key, dict] = {}
+        self.condition_evaluators = dict(condition_evaluators or {})
         self.strict = strict
 
     # ------------------------------------------------------------------
@@ -84,8 +121,8 @@ class InMemoryFGAClient:
             # OpenFGA Write is atomic, so a rejected batch changes nothing.
             pending = set(self._tuples)
             for t in writes or []:
-                key = (t["user"], t["relation"], t["object"])
-                self._validate_tuple(*key)
+                key = _key(t)
+                self._validate_tuple(*key, condition=(t.get("condition") or {}).get("name"))
                 if key in pending:
                     self._reject(f"cannot write a tuple which already exists: {key}")
                 pending.add(key)
@@ -96,9 +133,14 @@ class InMemoryFGAClient:
                 pending.discard(key)
 
         for t in writes or []:
-            self._tuples.add((t["user"], t["relation"], t["object"]))
+            self._tuples.add(_key(t))
+            if t.get("condition"):
+                self._conditions[_key(t)] = t["condition"]
+            else:
+                self._conditions.pop(_key(t), None)
         for t in deletes or []:
-            self._tuples.discard((t["user"], t["relation"], t["object"]))
+            self._tuples.discard(_key(t))
+            self._conditions.pop(_key(t), None)
 
     async def read_tuples(
         self,
@@ -126,7 +168,17 @@ class InMemoryFGAClient:
             return o == object
 
         matches = [
-            {"user": u, "relation": r, "object": o, "timestamp": None}
+            {
+                "user": u,
+                "relation": r,
+                "object": o,
+                "timestamp": None,
+                **(
+                    {"condition": self._conditions[(u, r, o)]}
+                    if (u, r, o) in self._conditions
+                    else {}
+                ),
+            }
             for (u, r, o) in sorted(self._tuples)
             if (user is None or u == user)
             and (relation is None or r == relation)
@@ -145,15 +197,14 @@ class InMemoryFGAClient:
         object: str,
         *,
         contextual_tuples: list[dict] | None = None,
-        context: dict | None = None,  # noqa: ARG002 — accepted for parity
+        context: dict | None = None,
         consistency=None,  # noqa: ARG002 — always consistent
     ) -> bool:
         if self.strict:
             self._validate_query(user, relation, object.split(":", 1)[0])
             for t in contextual_tuples or []:
-                self._validate_tuple(t["user"], t["relation"], t["object"])
-        extra = {(t["user"], t["relation"], t["object"]) for t in (contextual_tuples or [])}
-        return self._check(user, relation, object, extra)
+                self._validate_tuple(*_key(t), condition=(t.get("condition") or {}).get("name"))
+        return self._check(user, relation, object, _Eval.build(contextual_tuples, context))
 
     async def list_objects(
         self,
@@ -162,17 +213,17 @@ class InMemoryFGAClient:
         type: str,
         *,
         contextual_tuples: list[dict] | None = None,
-        context: dict | None = None,  # noqa: ARG002 — accepted for parity
+        context: dict | None = None,
         consistency=None,  # noqa: ARG002 — always consistent
     ) -> list[str]:
         if self.strict:
             self._validate_query(user, relation, type)
-        extra = {(t["user"], t["relation"], t["object"]) for t in (contextual_tuples or [])}
+        ev = _Eval.build(contextual_tuples, context)
 
         prefix = f"{type}:"
-        candidates = {obj for _u, _r, obj in self._tuples | extra if obj.startswith(prefix)}
+        candidates = {obj for _u, _r, obj in self._tuples | set(ev.extra) if obj.startswith(prefix)}
 
-        return sorted(o for o in candidates if self._check(user, relation, o, extra))
+        return sorted(o for o in candidates if self._check(user, relation, o, ev))
 
     async def list_users(
         self,
@@ -181,13 +232,13 @@ class InMemoryFGAClient:
         user_filters: list[str],
         *,
         contextual_tuples: list[dict] | None = None,
-        context: dict | None = None,  # noqa: ARG002 — accepted for parity
+        context: dict | None = None,
         consistency=None,  # noqa: ARG002 — always consistent
     ) -> list[str]:
         """See `OpenFGAClient.list_users` (DX3-19): every subject seen in
         a tuple whose type matches `user_filters` and that passes
         `check`."""
-        extra = {(t["user"], t["relation"], t["object"]) for t in (contextual_tuples or [])}
+        ev = _Eval.build(contextual_tuples, context)
         if self.strict:
             self._require_relation(object.split(":", 1)[0], relation)
 
@@ -197,8 +248,8 @@ class InMemoryFGAClient:
             spec = f"{type_name}#{userset_relation}" if userset_relation else type_name
             return spec in user_filters
 
-        subjects = {u for u, _r, _o in self._tuples | extra if wanted(u)}
-        return sorted(u for u in subjects if self._check(u, relation, object, extra))
+        subjects = {u for u, _r, _o in self._tuples | set(ev.extra) if wanted(u)}
+        return sorted(u for u in subjects if self._check(u, relation, object, ev))
 
     async def aclose(self) -> None:
         return None
@@ -212,7 +263,7 @@ class InMemoryFGAClient:
         user: str,
         relation: str,
         obj: str,
-        extra: set[tuple[str, str, str]],
+        ev: _Eval,
         seen: set[tuple[str, str, str]] | None = None,
     ) -> bool:
         seen = seen or set()
@@ -225,7 +276,7 @@ class InMemoryFGAClient:
         model = self._lookup_model(obj_type)
         rel = self._lookup_relation(model, relation) if model is not None else None
 
-        base_holds = self._base_holds(user, relation, obj, extra, seen, key, rel)
+        base_holds = self._base_holds(user, relation, obj, ev, seen, key, rel)
 
         if not base_holds:
             return False
@@ -235,7 +286,7 @@ class InMemoryFGAClient:
         # `OpenFGAModelGenerator._build_relation()`'s `difference` rewrite,
         # which wraps the *entire* base, not just one branch of it.
         return not (
-            rel is not None and rel.exclude and self._check(user, rel.exclude, obj, extra, seen)
+            rel is not None and rel.exclude and self._check(user, rel.exclude, obj, ev, seen)
         )
 
     def _base_holds(
@@ -243,21 +294,20 @@ class InMemoryFGAClient:
         user: str,
         relation: str,
         obj: str,
-        extra: set[tuple[str, str, str]],
+        ev: _Eval,
         seen: set[tuple[str, str, str]],
         key: tuple[str, str, str],
         rel: Relation | None,
     ) -> bool:
-        if key in self._tuples or key in extra:
+        if self._tuple_holds(key, ev):
             return True
 
         # A `type:*` wildcard tuple grants the relation to every user of
         # that type, as in real OpenFGA (a userset subject never matches).
         user_type, sep, user_id = user.partition(":")
-        if sep and user_id != "*" and "#" not in user_id:
-            wildcard = (f"{user_type}:*", relation, obj)
-            if wildcard in self._tuples or wildcard in extra:
-                return True
+        wildcard = (f"{user_type}:*", relation, obj)
+        if sep and user_id != "*" and "#" not in user_id and self._tuple_holds(wildcard, ev):
+            return True
 
         if rel is None:
             return False
@@ -270,13 +320,13 @@ class InMemoryFGAClient:
         # a model using `inherits=` would behave correctly against real
         # OpenFGA but incorrectly (falsely denied) here.
         same_object_parents = (*rel.union, *rel.inherits)
-        if any(self._check(user, parent, obj, extra, seen) for parent in same_object_parents):
+        if any(self._check(user, parent, obj, ev, seen) for parent in same_object_parents):
             return True
 
         # Intersection (AND of named same-object relations): holds only
         # if every named relation holds.
         if rel.intersection and all(
-            self._check(user, name, obj, extra, seen) for name in rel.intersection
+            self._check(user, name, obj, ev, seen) for name in rel.intersection
         ):
             return True
 
@@ -285,13 +335,42 @@ class InMemoryFGAClient:
         # holds `relation` on `obj` if they hold `computed_relation` on
         # any of those parents. One or many `(tupleset_relation,
         # computed_relation)` pairs, ORed together.
-        all_tuples = self._tuples | extra
+        all_tuples = self._tuples | set(ev.extra)
         for tupleset_relation, computed_relation in from_parent_pairs(rel.from_parent):
-            parents = {u for u, r, o in all_tuples if r == tupleset_relation and o == obj}
-            if any(self._check(user, computed_relation, parent, extra, seen) for parent in parents):
+            parents = {
+                u
+                for u, r, o in all_tuples
+                if r == tupleset_relation and o == obj and self._tuple_holds((u, r, o), ev)
+            }
+            if any(self._check(user, computed_relation, parent, ev, seen) for parent in parents):
                 return True
 
         return False
+
+    def _tuple_holds(self, key: _Key, ev: _Eval) -> bool:
+        """The tuple exists (stored or contextual) and its condition, if
+        any, evaluates true."""
+        if key in ev.extra:
+            condition = ev.extra[key]
+        elif key in self._tuples:
+            condition = self._conditions.get(key)
+        else:
+            return False
+        if not condition:
+            return True
+        name = condition["name"]
+        evaluator = self.condition_evaluators.get(name)
+        if evaluator is None:
+            raise ConfigurationError(
+                f"The testkit can't evaluate condition {name!r}: pass "
+                f"condition_evaluators={{{name!r}: lambda ctx: ...}}"
+            )
+        merged = {**ev.context, **(condition.get("context") or {})}
+        try:
+            return bool(evaluator(merged))
+        except KeyError as exc:
+            self._reject(f"failed to evaluate condition {name!r}: missing parameter {exc}")
+            raise  # pragma: no cover — _reject always raises
 
     def _lookup_model(self, type_name: str) -> type[ResourceModel] | None:
         try:
@@ -350,7 +429,9 @@ class InMemoryFGAClient:
         self._validate_user(user)
         self._require_relation(object_type, relation)
 
-    def _validate_tuple(self, user: str, relation: str, obj: str) -> None:
+    def _validate_tuple(
+        self, user: str, relation: str, obj: str, *, condition: str | None = None
+    ) -> None:
         self._validate_user(user)
         rel = self._require_relation(obj.split(":", 1)[0], relation)
 
@@ -361,6 +442,8 @@ class InMemoryFGAClient:
             form = f"{user_type}#{user_id.split('#', 1)[1]}"
         else:
             form = user_type
+        if condition:
+            form = f"{form} with {condition}"
 
         # Tupleset relations named by `from_parent` (e.g. `parent`) accept
         # whatever subject types they declare, same as any other relation.
@@ -376,6 +459,7 @@ def make_fake_authz(
     store_id: str = "in-memory",
     model_registry: ResourceModelRegistry | None = None,
     strict: bool = False,
+    condition_evaluators: Mapping[str, ConditionEvaluator] | None = None,
 ) -> Authz:
     """
     Build an ``Authz`` instance backed by an in-memory FGA client.
@@ -385,6 +469,11 @@ def make_fake_authz(
         await authz.grant(alice, "owner", Document(id="roadmap"))
         assert await authz.can(Document.viewer, alice, Document(id="roadmap"))
     """
-    client = InMemoryFGAClient(store_id=store_id, model_registry=model_registry, strict=strict)
+    client = InMemoryFGAClient(
+        store_id=store_id,
+        model_registry=model_registry,
+        strict=strict,
+        condition_evaluators=condition_evaluators,
+    )
     engine = AuthzEngine(fga_client=client)
     return Authz(engine)

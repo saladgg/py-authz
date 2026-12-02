@@ -3,6 +3,7 @@ from typing import Any
 
 from py_authz.core.exceptions import ModelValidationError
 from py_authz.modeling.base import Relation, ResourceModel, from_parent_pairs
+from py_authz.modeling.conditions import WITH, Condition, ConditionalSubject, condition_name_valid
 from py_authz.modeling.registry import registry
 
 # -------------------------------------------------------------------
@@ -18,10 +19,18 @@ def parse_subject(subject: str) -> dict[str, Any]:
     - `"user"`          -> `{"type": "user"}`
     - `"user:*"`        -> `{"type": "user", "wildcard": {}}` (public access)
     - `"team#member"`   -> `{"type": "team", "relation": "member"}` (userset)
+    - `"user with c"`   -> `{"type": "user", "condition": "c"}` (DX3-17;
+      usually written `c.on("user")`)
 
     It used to emit `{"type": "team#member"}` verbatim, which OpenFGA
     rejects.
     """
+    if WITH in subject:
+        base, _, condition = subject.partition(WITH)
+        condition = condition.strip()
+        if not condition_name_valid(condition):
+            raise ModelValidationError(f"Invalid condition in subject {subject!r}")
+        return {**parse_subject(base.strip()), "condition": condition}
     if subject.endswith(":*"):
         subject_type = subject[:-2]
         if not subject_type or "#" in subject_type or ":" in subject_type:
@@ -83,10 +92,41 @@ class OpenFGAModelGenerator:
         Returns:
             dict: OpenFGA model JSON
         """
-        return {
+        selected = list(models if models is not None else registry.all())
+        model: dict[str, Any] = {
             "schema_version": "1.1",
-            "type_definitions": self._generate_types(models),
+            "type_definitions": self._generate_types(selected),
         }
+        conditions = self._collect_conditions(selected)
+        if conditions:
+            model["conditions"] = {c.name: c.to_openfga() for c in conditions}
+        return model
+
+    def _collect_conditions(self, models: list[type[ResourceModel]]) -> list[Condition]:
+        """Every `Condition` a subject declares via `cond.on(...)` (DX3-17).
+        A plain `"user with c"` string must name one of them."""
+        declared: dict[str, Condition] = {}
+        referenced: set[str] = set()
+        for model in models:
+            for rel in self._relation_map(model).values():
+                for subject in rel.subjects:
+                    if isinstance(subject, ConditionalSubject):
+                        cond = subject.condition
+                        if cond.name in declared and declared[cond.name] != cond:
+                            raise ModelValidationError(
+                                f"Condition {cond.name!r} is declared twice with "
+                                "different definitions"
+                            )
+                        declared[cond.name] = cond
+                    elif WITH in subject:
+                        referenced.add(subject.partition(WITH)[2].strip())
+        missing = sorted(referenced - set(declared))
+        if missing:
+            raise ModelValidationError(
+                f"Condition(s) {missing} are referenced but never declared: use "
+                "Condition(...).on(subject) in at least one Relation's subjects"
+            )
+        return [declared[name] for name in sorted(declared)]
 
     # -------------------------------------------------------------------
     # Type generation

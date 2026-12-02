@@ -248,6 +248,42 @@ Push the model to OpenFGA when it changes:
 new_model_id = await authz.sync_model()
 ```
 
+### Conditions (ABAC)
+
+`subjects=` also takes public wildcards (`"user:*"`), usersets
+(`"team#member"`) and conditional subjects. A `Condition` is an OpenFGA
+condition: a CEL expression with typed parameters. Values fixed at grant
+time go on the tuple, and the rest come from each check's `context`:
+
+```python
+from py_authz.modeling import Condition, Relation, ResourceModel
+
+non_expired = Condition(
+    "non_expired",
+    "current_time < grant_time + grant_duration",
+    {"current_time": "timestamp", "grant_time": "timestamp", "grant_duration": "duration"},
+)
+
+
+class Document(ResourceModel):
+    type = "document"
+    viewer = Relation("viewer", subjects=["user", "user:*", "team#member", non_expired.on("user")])
+
+
+await authz.grant(
+    alice,
+    "viewer",
+    doc,
+    condition=non_expired.ref(grant_time="2026-12-02T09:00:00Z", grant_duration="24h"),
+)
+await authz.can(Document.viewer, alice, doc, context={"current_time": now.isoformat()})
+```
+
+`ContextualTuple(..., condition=...)` does the same for per-request tuples.
+Checks that carry `context` bypass the decision cache. The in-memory testkit
+can't run CEL, so give it a Python stand-in:
+`make_fake_authz(condition_evaluators={"non_expired": lambda ctx: ...})`.
+
 ---
 
 ## FastAPI Integration
@@ -381,8 +417,8 @@ await authz.can("editor", alice, doc, consistency=Consistency.HIGHER_CONSISTENCY
 results = await authz.bulk_enforce([("viewer", alice, doc1), ("viewer", bob, doc2)])
 
 # Who can view this? Follows the model (unions, parents, usersets).
-await authz.list_users(Document.viewer, doc)               # ["user:alice", "user:*"]
-await authz.list_users("viewer", doc, ["group#member"])    # ["group:eng#member"]
+await authz.list_users(Document.viewer, doc)  # ["user:alice", "user:*"]
+await authz.list_users("viewer", doc, ["group#member"])  # ["group:eng#member"]
 
 # Debug a model: one level of the userset tree; raw change log.
 await authz.expand("viewer", doc)

@@ -20,6 +20,7 @@ from py_authz.core.types import (
     Resource,
 )
 from py_authz.modeling.base import Relation, ResourceModel
+from py_authz.modeling.conditions import ConditionRef
 
 
 def _to_resource(resource: "Resource | ResourceModel") -> Resource:
@@ -45,6 +46,17 @@ def _to_fga_object(resource: "Resource | ResourceModel") -> str:
     documented `ResourceModel` usage.
     """
     return _to_resource(resource).to_fga_object()
+
+
+def _grant_tuple(identity, relation: str, resource, condition: ConditionRef | None = None) -> dict:
+    tuple_key: dict = {
+        "user": identity.id,
+        "relation": relation,
+        "object": _to_fga_object(resource),
+    }
+    if condition is not None:
+        tuple_key["condition"] = condition.to_fga()
+    return tuple_key
 
 
 class Authz:
@@ -514,6 +526,7 @@ class Authz:
         *,
         reason: str | None = None,
         actor: Identity | None = None,
+        condition: ConditionRef | None = None,
     ) -> None:
         """
         Grant a relation between a user and resource.
@@ -540,15 +553,16 @@ class Authz:
                 behalf (e.g. an operator), if different from `identity`
                 itself — recorded in the audit event's `reason_data`
                 without changing whose relation was granted.
+
+            condition (Optional[ConditionRef]):
+                Writes a conditional tuple (DX3-17), e.g.
+                `non_expired.ref(grant_time=..., grant_duration="24h")`.
+                The relation's subjects must allow it
+                (`non_expired.on("user")`). Checks then pass the rest of
+                the condition's parameters as `context=`.
         """
         await self._engine.fga_client.write_tuples(
-            writes=[
-                {
-                    "user": identity.id,
-                    "relation": relation,
-                    "object": _to_fga_object(resource),
-                }
-            ]
+            writes=[_grant_tuple(identity, relation, resource, condition)]
         )
         self._engine.record_write(
             identity=identity,
@@ -606,25 +620,20 @@ class Authz:
     ) -> None:
         """
         Grant many.
-        tuples: [(identity, relation, resource)]
+        tuples: [(identity, relation, resource)], or
+        [(identity, relation, resource, ConditionRef)] for conditional
+        tuples (DX3-17); the two shapes can be mixed.
 
         See `grant`'s docstring — invalidates the cache entry for each
         exact (identity, relation, resource) triple granted. `reason`/
         `actor` are recorded on every tuple's audit event, as for
         `grant` (ARCH3-17).
         """
-        writes = [
-            {
-                "user": i.id,
-                "relation": r,
-                "object": _to_fga_object(res),
-            }
-            for i, r, res in tuples
-        ]
+        writes = [_grant_tuple(*t) for t in tuples]
 
         await self._engine.fga_client.write_tuples(writes=writes)
 
-        for identity, relation, resource in tuples:
+        for identity, relation, resource, *_ in tuples:
             self._engine.record_write(
                 identity=identity,
                 relation=relation,
