@@ -13,7 +13,8 @@ async function fetchHealth(): Promise<HealthStatus | null> {
   try {
     const base = env.controlPlaneApiUrl().replace(/\/$/, "");
     const res = await fetch(`${base}/health`, { cache: "no-store" });
-    if (!res.ok) return null;
+    // 503 still carries a body naming the failed check (`ReadinessOut`).
+    if (!res.ok && res.status !== 503) return null;
     return (await res.json()) as HealthStatus;
   } catch {
     return null;
@@ -40,8 +41,8 @@ export default async function DashboardPage() {
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard
-          title="OpenFGA reachability"
-          value={health?.status === "ok" ? "Healthy" : health?.status === "degraded" ? "Degraded" : "Unknown"}
+          title="Dependencies"
+          value={health?.status === "ok" ? "Healthy" : health?.status === "unavailable" ? "Unavailable" : "Unknown"}
           icon={health?.status === "ok" ? CheckCircle2 : XCircle}
           tone={health?.status === "ok" ? "success" : "danger"}
         />

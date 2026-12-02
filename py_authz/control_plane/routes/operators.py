@@ -33,6 +33,7 @@ from py_authz.control_plane.rbac_model import (
     role_rank,
     service_account_principal,
 )
+from py_authz.control_plane.responses import OperatorList, RoleChangeOut, RoleGrantList
 from py_authz.control_plane.role_grants import effective_role, is_system_owner
 from py_authz.control_plane.scopes import Scope
 from py_authz.core.exceptions import AuthorizationDenied, InvalidAuthzRequest
@@ -127,7 +128,7 @@ async def _require_role_management(
     )
 
 
-@router.get("")
+@router.get("", response_model=OperatorList)
 async def list_operators(
     principal: CurrentPrincipal = Depends(_read),
     operator_store: OperatorStore = Depends(get_operator_store),
@@ -151,7 +152,7 @@ async def list_operators(
     }
 
 
-@router.get("/roles")
+@router.get("/roles", response_model=RoleGrantList)
 async def list_roles(
     scope: str,
     tenant_id: str | None = None,
@@ -189,7 +190,7 @@ async def list_roles(
     }
 
 
-@router.post("/roles")
+@router.post("/roles", response_model=RoleChangeOut)
 async def grant_role(
     body: RoleAssignment,
     principal: CurrentPrincipal = Depends(_write),
@@ -217,7 +218,7 @@ async def grant_role(
     }
 
 
-@router.delete("/roles")
+@router.delete("/roles", response_model=RoleChangeOut)
 async def revoke_role(
     body: RoleAssignment,
     principal: CurrentPrincipal = Depends(_write),

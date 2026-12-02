@@ -1,5 +1,7 @@
 """Model view/sync/dry-run, version history, rollback (CP-6)."""
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query
 
 from py_authz.clients.openfga import OpenFGAConnection
@@ -16,6 +18,12 @@ from py_authz.control_plane.deps import (
     get_tenant_store,
 )
 from py_authz.control_plane.model_versions import ModelVersionStore
+from py_authz.control_plane.responses import (
+    ModelDryRunOut,
+    ModelRollbackOut,
+    ModelSyncOut,
+    ModelVersionList,
+)
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, ModelRollbackRequest
 from py_authz.control_plane.scopes import Scope
 from py_authz.core.exceptions import InvalidAuthzRequest, TenantNotFoundError
@@ -40,7 +48,7 @@ def _version_dict(version) -> dict:
     }
 
 
-@router.get("/models", dependencies=[Depends(_require_viewer)])
+@router.get("/models", response_model=dict[str, Any], dependencies=[Depends(_require_viewer)])
 async def get_current_model(lifecycle: ModelLifecycle = Depends(get_model_lifecycle)) -> dict:
     """
     The model currently registered in this process's Python source (see
@@ -52,7 +60,7 @@ async def get_current_model(lifecycle: ModelLifecycle = Depends(get_model_lifecy
     return lifecycle.model_factory()
 
 
-@router.post("/models/sync")
+@router.post("/models/sync", response_model=ModelSyncOut | ModelDryRunOut)
 async def sync_model(
     tenant_id: str,
     dry_run: bool = False,
@@ -81,7 +89,11 @@ async def sync_model(
     return {"tenant_id": tenant_id, "model_id": result.model_id, "changed": result.changed}
 
 
-@router.get("/tenants/{tenant_id}/models/history", dependencies=[Depends(_require_tenant_auditor)])
+@router.get(
+    "/tenants/{tenant_id}/models/history",
+    response_model=ModelVersionList,
+    dependencies=[Depends(_require_tenant_auditor)],
+)
 async def model_history(
     tenant_id: str,
     limit: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
@@ -92,7 +104,7 @@ async def model_history(
     return {"items": [_version_dict(v) for v in versions]}
 
 
-@router.post("/tenants/{tenant_id}/models/rollback")
+@router.post("/tenants/{tenant_id}/models/rollback", response_model=ModelRollbackOut)
 async def rollback_model(
     tenant_id: str,
     body: ModelRollbackRequest,

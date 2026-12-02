@@ -2,17 +2,15 @@
 
 import { revalidatePath } from "next/cache";
 
-import { apiAction, ApiError } from "./api";
+import { apiAction } from "./api";
+import { publicErrorMessage } from "./errors";
 import type {
   DryRunResult,
-  ListResponse,
   MigrationJob,
   ModelSyncResult,
-  RoleGrant,
   ServiceAccountWithSecret,
   SubjectKind,
   Tenant,
-  TupleReadResult,
 } from "./types";
 
 export type ActionResult<T> = { success: true; data: T } | { success: false; error: string };
@@ -21,10 +19,9 @@ async function run<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
   try {
     return { success: true, data: await fn() };
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { success: false, error: error.message };
-    }
-    return { success: false, error: error instanceof Error ? error.message : "Unknown error" };
+    // ARCH3-18: never forward a raw `error.message` (it can name the
+    // internal API host or carry `ECONNREFUSED` details).
+    return { success: false, error: publicErrorMessage(error) };
   }
 }
 
@@ -99,13 +96,6 @@ export async function rollbackModel(
 // Migrations (CP-7)
 // -------------------------------------------------------------------
 
-/** Read-only, but exposed as a Server Action too (not `apiFetch()`
- * directly) so a client component can poll job status via `setInterval`
- * without a dedicated Route Handler — see `components/app/job-status-poller.tsx`. */
-export async function getMigrationJob(jobId: string): Promise<ActionResult<MigrationJob>> {
-  return run(() => apiAction<MigrationJob>(`/api/v1/migrations/${encodeURIComponent(jobId)}`));
-}
-
 export async function startMigration(args: {
   dryRun: boolean;
   allTenants: boolean;
@@ -175,20 +165,6 @@ interface RoleAssignmentArgs {
   role: string;
 }
 
-/** Read-only query, exposed as a Server Action so the client-side
- * "Tenant roles" tab (`components/app/roles-panel.tsx`) can refetch when
- * the selected tenant changes without a full page navigation. */
-export async function listRoles(
-  scope: "system" | "tenant",
-  tenantId?: string,
-): Promise<ActionResult<ListResponse<RoleGrant>>> {
-  return run(() =>
-    apiAction<ListResponse<RoleGrant>>("/api/v1/operators/roles", {
-      searchParams: { scope, tenant_id: tenantId },
-    }),
-  );
-}
-
 export async function grantRole(
   args: RoleAssignmentArgs,
 ): Promise<ActionResult<{ status: string }>> {
@@ -230,20 +206,6 @@ export async function revokeRole(
 // -------------------------------------------------------------------
 // Relationship explorer: manual grant/revoke (CP-8)
 // -------------------------------------------------------------------
-
-/** Read-only query, exposed as a Server Action for the same reason
- * `listRoles`/`getMigrationJob` are — the Relationship Explorer refetches
- * client-side as the operator changes filters. */
-export async function listTuples(
-  tenantId: string,
-  filters: { user?: string; relation?: string; object?: string },
-): Promise<ActionResult<TupleReadResult>> {
-  return run(() =>
-    apiAction<TupleReadResult>(`/api/v1/tenants/${encodeURIComponent(tenantId)}/tuples`, {
-      searchParams: filters,
-    }),
-  );
-}
 
 interface GrantRevokeTupleArgs {
   tenantId: string;

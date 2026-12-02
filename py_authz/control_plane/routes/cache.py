@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from py_authz.cache.redis import RedisCache
 from py_authz.control_plane.auth import require_system_role
 from py_authz.control_plane.deps import get_redis_cache, get_tenant_store
+from py_authz.control_plane.responses import CacheInvalidateOut, CacheStatsOut
 from py_authz.control_plane.schemas import CacheInvalidateRequest
 from py_authz.control_plane.scopes import Scope
 from py_authz.core.exceptions import InvalidAuthzRequest, TenantNotFoundError
@@ -24,13 +25,18 @@ def _require_cache(cache: RedisCache | None) -> RedisCache:
     return cache
 
 
-@router.get("/stats", dependencies=[Depends(_require_auditor)])
+@router.get("/stats", response_model=CacheStatsOut, dependencies=[Depends(_require_auditor)])
 async def cache_stats(cache: RedisCache | None = Depends(get_redis_cache)) -> dict:
     cache = _require_cache(cache)
     return {"key_count": await cache.count_keys()}
 
 
-@router.post("/invalidate", dependencies=[Depends(_require_operator)])
+@router.post(
+    "/invalidate",
+    response_model=CacheInvalidateOut,
+    response_model_exclude_none=True,
+    dependencies=[Depends(_require_operator)],
+)
 async def invalidate_cache(
     body: CacheInvalidateRequest,
     cache: RedisCache | None = Depends(get_redis_cache),

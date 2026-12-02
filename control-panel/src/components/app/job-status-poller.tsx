@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { JobStatusBadge } from "@/components/app/status-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getMigrationJob } from "@/lib/actions";
+import { getMigrationJob } from "@/lib/client-fetch";
 import type { MigrationJob } from "@/lib/types";
 
 const TERMINAL_STATUSES = new Set(["succeeded", "partial", "failed", "cancelled"]);
@@ -81,7 +81,7 @@ export function JobStatusPoller({ initialJob }: { initialJob: MigrationJob }) {
           </p>
         ) : null}
         {job.result?.error ? (
-          <p className="text-red-700 dark:text-red-400">{job.result.error}</p>
+          <p className="text-red-700 dark:text-red-400">{String(job.result.error)}</p>
         ) : null}
       </CardContent>
     </Card>

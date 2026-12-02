@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from py_authz.audit.postgres import PostgresAuditQuery, decode_cursor, encode_cursor
 from py_authz.control_plane.auth import require_system_or_tenant_role_from_query
 from py_authz.control_plane.deps import get_audit_query, get_tenant_store
+from py_authz.control_plane.responses import AuditLogPage
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE
 from py_authz.control_plane.scopes import Scope
 from py_authz.core.exceptions import InvalidAuthzRequest
@@ -16,7 +17,7 @@ router = APIRouter(tags=["audit"])
 _require_auditor = require_system_or_tenant_role_from_query("auditor", scope=Scope.AUDIT_READ)
 
 
-@router.get("/audit-logs", dependencies=[Depends(_require_auditor)])
+@router.get("/audit-logs", response_model=AuditLogPage, dependencies=[Depends(_require_auditor)])
 async def list_audit_logs(
     tenant_id: str | None = None,
     user_id: str | None = None,

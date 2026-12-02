@@ -77,6 +77,10 @@ class HybridTenantStore:
         """
         return await self.pg.list_tenant_ids(limit=limit, offset=offset)
 
+    async def count_tenants(self) -> int:
+        """Delegates to Postgres, like `list_tenant_ids()`."""
+        return await self.pg.count_tenants()
+
     async def _redis_get(self, tenant_id: str) -> str | None:
         try:
             return await self.redis.get(tenant_id)

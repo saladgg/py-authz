@@ -16,6 +16,7 @@ from py_authz.control_plane.deps import (
     get_tenant_store,
 )
 from py_authz.control_plane.jobs import Job, JobRunner, JobStore
+from py_authz.control_plane.responses import JobList, JobOut, MigrationDryRunOut
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, MigrationRequest
 from py_authz.control_plane.scopes import Scope
 from py_authz.core.exceptions import InvalidAuthzRequest
@@ -53,7 +54,9 @@ async def _resolve_tenant_ids(body: MigrationRequest, tenant_store) -> list[str]
     raise InvalidAuthzRequest("Either all_tenants=true or a non-empty tenant_ids list is required")
 
 
-@router.post("", dependencies=[Depends(_require_operator)])
+@router.post(
+    "", response_model=JobOut | MigrationDryRunOut, dependencies=[Depends(_require_operator)]
+)
 async def start_migration(
     body: MigrationRequest,
     principal: CurrentPrincipal = Depends(_require_operator),
@@ -96,7 +99,7 @@ async def start_migration(
     return _job_dict(job)
 
 
-@router.get("/{job_id}", dependencies=[Depends(_require_auditor)])
+@router.get("/{job_id}", response_model=JobOut, dependencies=[Depends(_require_auditor)])
 async def get_migration_job(job_id: str, job_store: JobStore = Depends(get_job_store)) -> dict:
     job = await job_store.get(job_id)
     if job is None:
@@ -104,7 +107,7 @@ async def get_migration_job(job_id: str, job_store: JobStore = Depends(get_job_s
     return _job_dict(job)
 
 
-@router.get("", dependencies=[Depends(_require_auditor)])
+@router.get("", response_model=JobList, dependencies=[Depends(_require_auditor)])
 async def list_migration_jobs(
     limit: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     offset: int = Query(0, ge=0),

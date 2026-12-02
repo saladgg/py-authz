@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 
 from py_authz.control_plane.auth import CurrentPrincipal, require_tenant_role
 from py_authz.control_plane.deps import get_multi_tenant_authz
+from py_authz.control_plane.responses import TupleChangeOut, TuplePage
 from py_authz.control_plane.schemas import GrantRevokeRequest
 from py_authz.control_plane.scopes import Scope
 from py_authz.core.types import Identity
@@ -20,7 +21,7 @@ _require_auditor = require_tenant_role("auditor", scope=Scope.TUPLES_READ)
 _require_admin = require_tenant_role("admin", scope=Scope.TUPLES_WRITE)
 
 
-@router.get("/tuples", dependencies=[Depends(_require_auditor)])
+@router.get("/tuples", response_model=TuplePage, dependencies=[Depends(_require_auditor)])
 async def list_tuples(
     tenant_id: str,
     user: str | None = None,
@@ -47,7 +48,7 @@ async def list_tuples(
     )
 
 
-@router.post("/grants", dependencies=[Depends(_require_admin)])
+@router.post("/grants", response_model=TupleChangeOut, dependencies=[Depends(_require_admin)])
 async def grant_tuple(
     tenant_id: str,
     body: GrantRevokeRequest,
@@ -70,7 +71,7 @@ async def grant_tuple(
     }
 
 
-@router.post("/revokes", dependencies=[Depends(_require_admin)])
+@router.post("/revokes", response_model=TupleChangeOut, dependencies=[Depends(_require_admin)])
 async def revoke_tuple(
     tenant_id: str,
     body: GrantRevokeRequest,

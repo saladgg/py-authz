@@ -159,6 +159,13 @@ class PostgresTenantStore:
                 )
             return [row["tenant_id"] for row in rows]
 
+    async def count_tenants(self) -> int:
+        """How many tenants exist — the `total` for paging through
+        `list_tenant_ids()` (DX3-14)."""
+        pool = self._require_pool()
+        async with pool.acquire(timeout=self.command_timeout) as conn:
+            return await conn.fetchval("SELECT count(*) FROM tenants")
+
 
 class PostgresModelRegistry:
     """See `PostgresTenantStore`'s docstring — same lifecycle contract."""

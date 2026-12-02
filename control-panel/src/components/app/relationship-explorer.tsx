@@ -10,7 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { grantTuple, listTuples, revokeTuple } from "@/lib/actions";
+import { grantTuple, revokeTuple } from "@/lib/actions";
+import { listTuples } from "@/lib/client-fetch";
 import type { RelationshipTuple } from "@/lib/types";
 
 export function RelationshipExplorer({ tenantIds, initialTenantId }: { tenantIds: string[]; initialTenantId?: string }) {

@@ -42,5 +42,8 @@ class InMemoryTenantStore:
         ids = sorted(self._data.keys())[offset:]
         return ids[:limit] if limit is not None else ids
 
+    async def count_tenants(self) -> int:
+        return len(self._data)
+
     async def delete(self, tenant_id: str) -> None:
         self._data.pop(tenant_id, None)

@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { grantRole, listRoles, revokeRole } from "@/lib/actions";
+import { grantRole, revokeRole } from "@/lib/actions";
+import { listRoles } from "@/lib/client-fetch";
 import { ROLE_LABELS } from "@/lib/rbac";
 import type { Role, RoleGrant, SubjectKind } from "@/lib/types";
 

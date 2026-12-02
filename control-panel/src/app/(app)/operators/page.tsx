@@ -71,7 +71,7 @@ export default async function OperatorsPage() {
             },
           ]}
           rows={operators}
-          rowKey={(o) => o.id}
+          rowKey={(o) => String(o.id)}
           emptyMessage="No operators have logged in yet."
         />
       </div>

@@ -18,6 +18,11 @@ from fastapi import APIRouter, Depends
 from py_authz.control_plane.auth import CurrentPrincipal, require_system_role
 from py_authz.control_plane.deps import get_rbac_authz, get_service_account_store
 from py_authz.control_plane.rbac_model import service_account_principal
+from py_authz.control_plane.responses import (
+    ServiceAccountList,
+    ServiceAccountRevokeOut,
+    ServiceAccountWithSecretOut,
+)
 from py_authz.control_plane.role_grants import direct_role_grants, dominates
 from py_authz.control_plane.schemas import ServiceAccountCreateRequest
 from py_authz.control_plane.scopes import Scope
@@ -52,7 +57,7 @@ def _public(account: ServiceAccount) -> dict:
     }
 
 
-@router.post("")
+@router.post("", response_model=ServiceAccountWithSecretOut)
 async def create_service_account(
     body: ServiceAccountCreateRequest,
     principal: CurrentPrincipal = Depends(_require_admin),
@@ -67,7 +72,7 @@ async def create_service_account(
     return {**_public(account), "secret": secret}
 
 
-@router.get("", dependencies=[Depends(_require_auditor)])
+@router.get("", response_model=ServiceAccountList, dependencies=[Depends(_require_auditor)])
 async def list_service_accounts(
     store: ServiceAccountStore = Depends(get_service_account_store),
 ) -> dict:
@@ -85,7 +90,7 @@ async def _require_dominates(rbac_authz, principal: CurrentPrincipal, account_id
     return grants
 
 
-@router.delete("/{account_id}")
+@router.delete("/{account_id}", response_model=ServiceAccountRevokeOut)
 async def revoke_service_account(
     account_id: str,
     principal: CurrentPrincipal = Depends(_require_admin),
@@ -107,7 +112,7 @@ async def revoke_service_account(
     return {"status": "revoked", "id": account_id, "roles_removed": len(grants)}
 
 
-@router.post("/{account_id}/rotate")
+@router.post("/{account_id}/rotate", response_model=ServiceAccountWithSecretOut)
 async def rotate_service_account(
     account_id: str,
     principal: CurrentPrincipal = Depends(_require_admin),

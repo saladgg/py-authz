@@ -8,6 +8,7 @@ from py_authz.control_plane.auth import (
     effective_system_role,
 )
 from py_authz.control_plane.deps import get_operator_store, get_rbac_authz
+from py_authz.control_plane.responses import PrincipalOut
 from py_authz.control_plane.scopes import ANY_PRINCIPAL
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 _any_principal = authenticated(scope=ANY_PRINCIPAL)
 
 
-@router.get("/me")
+@router.get("/me", response_model=PrincipalOut)
 async def get_me(
     principal: CurrentPrincipal = Depends(_any_principal),
     rbac_authz=Depends(get_rbac_authz),
