@@ -201,10 +201,11 @@ async def test_migrate_tenant_runs_real_model_sync_and_reports_unchanged(
     `TenantManager.provision()` already ran `ModelSync(client).
     sync(force=True)` for this tenant, uploading the current model.
     Immediately migrating it again must be a genuine no-op against the
-    real server: `ModelSync.last_sync_changed` (ARCH2-17) must correctly
-    report `False`, and `MigrationManager.migrate_tenant()` must therefore
-    NOT write to `model_registry` — this is exactly the field/response
-    shape (`current_model["id"]`) that `FakeModelSync` never validates.
+    real server: no new model is uploaded, and the id returned is the
+    store's current model — exactly the field/response shape
+    (`current_model["id"]`) that `FakeModelSync` never validates. Since
+    ARCH3-12/13 the registry records the active model id even on a no-op,
+    so `MultiTenantAuthz(model_registry=)` can pin every tenant.
     """
     resolver = StaticTenantResolver({})
     mt = MultiTenantAuthz(
@@ -220,6 +221,12 @@ async def test_migrate_tenant_runs_real_model_sync_and_reports_unchanged(
     finally:
         await mt.aclose()
 
+    client = OpenFGAClient.for_tenant(api_url=fga_api_url, store_id=store_id)
+    try:
+        before = await client.get_latest_model()
+    finally:
+        await client.aclose()
+
     model_registry = InMemoryModelRegistry()
     migration_manager = MigrationManager(
         api_url=fga_api_url,
@@ -229,8 +236,10 @@ async def test_migrate_tenant_runs_real_model_sync_and_reports_unchanged(
 
     model_id = await migration_manager.migrate_tenant("initech")
 
-    # No real change -> migrate_tenant() never touches model_registry.
-    assert await model_registry.get("initech") is None
+    # No real change: the provisioned model stays current, and is pinned.
+    assert before is not None
+    assert model_id == before["id"]
+    assert await model_registry.get("initech") == model_id
 
     client = OpenFGAClient.for_tenant(api_url=fga_api_url, store_id=store_id)
     try:

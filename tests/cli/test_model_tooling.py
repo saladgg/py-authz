@@ -452,7 +452,10 @@ async def test_openfga_backend_generates_the_module_model(tmp_path):
     conn = _FakeConnection()
     path = _write(tmp_path / "g.json", {"tests": [{}]})
     await run_suite(path, _OpenFGABackend(conn))
-    assert ("model", ["schema_version", "type_definitions"]) in conn.events
+    # Whatever is registered globally (other test modules register models
+    # too, some with conditions), the generated model is what gets uploaded.
+    keys = next(event[1] for event in conn.events if event[0] == "model")
+    assert {"schema_version", "type_definitions"} <= set(keys)
 
 
 async def test_openfga_backend_deletes_the_store_when_setup_fails():
