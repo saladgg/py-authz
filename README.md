@@ -31,6 +31,7 @@
 - [Synchronous Code (Django, Flask, scripts)](#synchronous-code-django-flask-scripts)
 - [Keycloak JWT Validation](#keycloak-jwt-validation)
 - [Caching](#caching)
+- [More Queries](#more-queries)
 - [Multi-Tenancy](#multi-tenancy)
 - [Control-Plane API](#control-plane-api)
 - [CLI](#cli)
@@ -348,6 +349,42 @@ Cache keys are deterministic per (user, action, resource type, resource id), so
 opaque (each field is length-prefixed so values containing separators can't
 collide; see `AuthzRequest.cache_key()`): don't parse it. To drop every entry
 for one user, build the prefix with `AuthzRequest.identity_prefix(user_id)`.
+
+Tuples written by another system bypass `grant`/`revoke`, so nothing
+invalidates them. Poll OpenFGA's change log to catch up:
+
+```python
+token = None
+while True:
+    token = await authz.invalidate_from_changes(token)  # drops affected entries
+    await asyncio.sleep(10)
+```
+
+---
+
+## More Queries
+
+```python
+from py_authz.core.types import Consistency
+
+# Read-after-write: skip OpenFGA's and py-authz's caches for this check.
+await authz.grant(alice, "editor", doc)
+await authz.can("editor", alice, doc, consistency=Consistency.HIGHER_CONSISTENCY)
+
+# Many checks at once: cache first, then OpenFGA's /batch-check (1.8+;
+# falls back to concurrent /check on older servers). Results in input order.
+results = await authz.bulk_enforce([("viewer", alice, doc1), ("viewer", bob, doc2)])
+
+# Who can view this? Follows the model (unions, parents, usersets).
+await authz.list_users(Document.viewer, doc)               # ["user:alice", "user:*"]
+await authz.list_users("viewer", doc, ["group#member"])    # ["group:eng#member"]
+
+# Debug a model: one level of the userset tree; raw change log.
+await authz.expand("viewer", doc)
+await authz.read_changes(type="document", page_size=100)
+```
+
+A client-wide default: `OpenFGAConnection(url, consistency=Consistency.HIGHER_CONSISTENCY)`.
 
 ---
 

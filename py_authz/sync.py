@@ -30,7 +30,7 @@ from collections.abc import Coroutine
 from typing import Any, TypeVar
 
 from py_authz.api import Authz
-from py_authz.core.types import ContextualTuple, Identity, Resource
+from py_authz.core.types import Consistency, ContextualTuple, Identity, Resource
 from py_authz.modeling.base import ResourceModel
 
 T = TypeVar("T")
@@ -127,10 +127,16 @@ class SyncAuthz:
         *,
         context: dict | None = None,
         contextual_tuples: list[ContextualTuple] | None = None,
+        consistency: Consistency | None = None,
     ) -> bool:
         return self.run(
             self._authz.can(
-                action, user, resource, context=context, contextual_tuples=contextual_tuples
+                action,
+                user,
+                resource,
+                context=context,
+                contextual_tuples=contextual_tuples,
+                consistency=consistency,
             )
         )
 
@@ -142,10 +148,16 @@ class SyncAuthz:
         *,
         context: dict | None = None,
         contextual_tuples: list[ContextualTuple] | None = None,
+        consistency: Consistency | None = None,
     ) -> None:
         self.run(
             self._authz.require(
-                action, user, resource, context=context, contextual_tuples=contextual_tuples
+                action,
+                user,
+                resource,
+                context=context,
+                contextual_tuples=contextual_tuples,
+                consistency=consistency,
             )
         )
 

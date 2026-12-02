@@ -11,6 +11,7 @@ from py_authz.core.exceptions import (
     ServiceUnavailable,
     UpstreamRequestRejected,
 )
+from py_authz.core.types import Consistency
 from py_authz.utils.retry import retry_async
 
 #: Failures where the request provably never reached OpenFGA — safe to
@@ -39,6 +40,27 @@ class _RetryableStatus(Exception):
 #: OpenFGA's own cap on combined tuple operations (writes + deletes
 #: together) in a single Write request.
 _MAX_TUPLES_PER_WRITE = 100
+
+#: OpenFGA's default `max-checks-per-batch-check` (DX3-19).
+_MAX_CHECKS_PER_BATCH = 50
+
+
+def _subject_string(user: dict) -> str:
+    """Flatten a ListUsers result (`object` / `userset` / `wildcard`) to
+    the tuple-style string used everywhere else (DX3-19)."""
+    if "object" in user:
+        obj = user["object"]
+        return f"{obj['type']}:{obj['id']}"
+    if "userset" in user:
+        us = user["userset"]
+        return f"{us['type']}:{us['id']}#{us['relation']}"
+    return f"{user['wildcard']['type']}:*"
+
+
+def _user_filter(spec: str) -> dict:
+    """`"user"` → `{"type": "user"}`; `"group#member"` → with relation."""
+    type_name, _, relation = spec.partition("#")
+    return {"type": type_name, "relation": relation} if relation else {"type": type_name}
 
 
 def _chunk_tuple_operations(
@@ -100,6 +122,7 @@ class OpenFGAClient:
         list_objects_max_results: int | None = 1000,
         api_token: str | None = None,
         auth: httpx.Auth | None = None,
+        consistency: Consistency | None = None,
     ):
         """
         Initialize the OpenFGA client.
@@ -163,6 +186,12 @@ class OpenFGAClient:
                 OpenFGA's OIDC authn. Mutually exclusive with `api_token`.
                 Ignored when `http_client` is given (configure auth on that
                 client instead).
+
+            consistency (Optional[Consistency]):
+                Default consistency for every read (check, batch_check,
+                list_objects, list_users, expand, read_tuples) that
+                doesn't pass its own (DX3-19). `None` sends nothing, so
+                the server's default applies.
         """
         if api_token and auth is not None:
             raise ConfigurationError("Pass either api_token or auth, not both")
@@ -174,6 +203,7 @@ class OpenFGAClient:
         self.idempotent_writes = idempotent_writes
         self.list_objects_timeout = list_objects_timeout
         self.list_objects_max_results = list_objects_max_results
+        self.consistency = consistency
 
         if api_token:
             auth = PresharedKeyAuth(api_token)
@@ -264,6 +294,12 @@ class OpenFGAClient:
             auth=auth,
         )
 
+    def _with_consistency(self, payload: dict, consistency: Consistency | None) -> dict:
+        chosen = consistency or self.consistency
+        if chosen is not None:
+            payload["consistency"] = Consistency(chosen).value
+        return payload
+
     async def check(
         self,
         user: str,
@@ -272,6 +308,7 @@ class OpenFGAClient:
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,
+        consistency: Consistency | None = None,
     ) -> bool:
         """
         Perform an authorization check via OpenFGA.
@@ -293,6 +330,9 @@ class OpenFGAClient:
             context (Optional[dict]):
                 Context values for OpenFGA conditions (ABAC). Forwarded
                 to the model's condition expressions verbatim.
+
+            consistency (Optional[Consistency]):
+                Overrides the client's default (DX3-19).
 
         Returns:
             bool:
@@ -324,9 +364,76 @@ class OpenFGAClient:
 
         if context:
             payload["context"] = context
+        self._with_consistency(payload, consistency)
 
         data = await self._request("POST", endpoint, json=payload, idempotent=True)
         return data.get("allowed", False)
+
+    async def batch_check(
+        self,
+        checks: list[dict],
+        *,
+        consistency: Consistency | None = None,
+    ) -> list[bool | Exception]:
+        """
+        Many checks in few requests, via `POST /batch-check` (OpenFGA
+        1.8+, DX3-19).
+
+        Args:
+            checks: `{"user", "relation", "object"}` dicts, each optionally
+                with `contextual_tuples` (list of tuple dicts) and
+                `context`.
+            consistency: overrides the client's default.
+
+        Returns:
+            One entry per check, in input order: the decision, or an
+            `UpstreamRequestRejected` when OpenFGA reported an error for
+            that check alone. A failure of the whole request raises, as
+            any other call does. Sent in chunks of 50 (the server's
+            default `max-checks-per-batch-check`).
+        """
+        results: list[bool | Exception] = []
+        for start in range(0, len(checks), _MAX_CHECKS_PER_BATCH):
+            chunk = checks[start : start + _MAX_CHECKS_PER_BATCH]
+            items = []
+            for index, item in enumerate(chunk):
+                entry: dict = {
+                    "tuple_key": self._tuple(item["user"], item["relation"], item["object"]),
+                    "correlation_id": str(index),
+                }
+                if item.get("contextual_tuples"):
+                    entry["contextual_tuples"] = {"tuple_keys": item["contextual_tuples"]}
+                if item.get("context"):
+                    entry["context"] = item["context"]
+                items.append(entry)
+            payload = self._with_consistency(
+                {"checks": items, "authorization_model_id": self.model_id}, consistency
+            )
+            data = await self._request(
+                "POST", f"/stores/{self.store_id}/batch-check", json=payload, idempotent=True
+            )
+            by_id = data.get("result") or {}
+            for index in range(len(chunk)):
+                outcome = by_id.get(str(index))
+                if outcome is None:
+                    results.append(
+                        ExternalServiceError(
+                            "OpenFGA batch-check returned no result for this check",
+                            service="openfga",
+                        )
+                    )
+                elif outcome.get("error"):
+                    error = outcome["error"]
+                    results.append(
+                        UpstreamRequestRejected(
+                            f"OpenFGA rejected check: {error.get('message', error)}",
+                            status_code=400,
+                            detail=error.get("message"),
+                        )
+                    )
+                else:
+                    results.append(bool(outcome.get("allowed", False)))
+        return results
 
     async def _request(
         self,
@@ -517,6 +624,7 @@ class OpenFGAClient:
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,
+        consistency: Consistency | None = None,
     ) -> list[str]:
         """
         Return all objects of a given type the user has the relation on.
@@ -546,6 +654,7 @@ class OpenFGAClient:
 
         if context:
             payload["context"] = context
+        self._with_consistency(payload, consistency)
 
         res = await self._request(
             "POST",
@@ -558,12 +667,60 @@ class OpenFGAClient:
 
         return list(res.get("objects", []))
 
+    async def list_users(
+        self,
+        object: str,
+        relation: str,
+        user_filters: list[str],
+        *,
+        contextual_tuples: list[dict] | None = None,
+        context: dict | None = None,
+        consistency: Consistency | None = None,
+    ) -> list[str]:
+        """
+        Who holds `relation` on `object`, via `POST /list-users` (DX3-19).
+        Unlike `read_tuples`, this follows the model (inheritance, parent
+        relations, usersets).
+
+        Args:
+            object: e.g. `"document:roadmap"`.
+            relation: e.g. `"viewer"`.
+            user_filters: subject types to return, e.g. `["user"]` or
+                `["group#member"]`.
+
+        Returns:
+            Subject strings: `"user:alice"`, `"group:eng#member"`, or
+            `"user:*"` for a public wildcard grant.
+        """
+        type_name, _, object_id = object.partition(":")
+        payload: dict = {
+            "object": {"type": type_name, "id": object_id},
+            "relation": relation,
+            "user_filters": [_user_filter(spec) for spec in user_filters],
+            "authorization_model_id": self.model_id,
+        }
+        if contextual_tuples:
+            payload["contextual_tuples"] = contextual_tuples
+        if context:
+            payload["context"] = context
+        self._with_consistency(payload, consistency)
+        res = await self._request(
+            "POST",
+            f"/stores/{self.store_id}/list-users",
+            json=payload,
+            idempotent=True,
+            timeout=self.list_objects_timeout,
+            retry_read_timeouts=False,
+        )
+        return [_subject_string(u) for u in res.get("users", [])]
+
     async def expand(
         self,
         relation: str,
         object: str,
         *,
         contextual_tuples: list[dict] | None = None,
+        consistency: Consistency | None = None,
     ) -> dict:
         """
         OpenFGA `/expand`: one level of the userset tree for
@@ -577,6 +734,7 @@ class OpenFGAClient:
         }
         if contextual_tuples:
             payload["contextual_tuples"] = {"tuple_keys": contextual_tuples}
+        self._with_consistency(payload, consistency)
         data = await self._request(
             "POST", f"/stores/{self.store_id}/expand", json=payload, idempotent=True
         )
@@ -616,6 +774,7 @@ class OpenFGAClient:
         object: str | None = None,
         page_size: int | None = None,
         continuation_token: str | None = None,
+        consistency: Consistency | None = None,
     ) -> dict:
         """
         Read relationship tuples matching a (partial) filter, via
@@ -660,6 +819,7 @@ class OpenFGAClient:
             payload["page_size"] = page_size
         if continuation_token:
             payload["continuation_token"] = continuation_token
+        self._with_consistency(payload, consistency)
 
         res = await self._post(f"/stores/{self.store_id}/read", json=payload)
 
@@ -677,6 +837,58 @@ class OpenFGAClient:
             "tuples": tuples,
             "continuation_token": res.get("continuation_token") or None,
         }
+
+    async def read_changes(
+        self,
+        *,
+        type: str | None = None,
+        page_size: int | None = None,
+        continuation_token: str | None = None,
+        start_time: str | None = None,
+    ) -> dict:
+        """
+        Tuple writes and deletes in order, via `GET /changes` (DX3-19) —
+        e.g. to invalidate cached decisions for tuples another system
+        wrote (`Authz.invalidate_from_changes`).
+
+        Args:
+            type: only changes on objects of this type.
+            page_size: max changes per page.
+            continuation_token: resume after a previous page.
+            start_time: RFC 3339 timestamp to start from (ignored by
+                OpenFGA when a `continuation_token` is given).
+
+        Returns:
+            `{"changes": [{"operation": "write"|"delete", "user",
+            "relation", "object", "timestamp"}], "continuation_token":
+            str | None}`. OpenFGA returns a token even on the last page;
+            keep it and pass it next time to see only newer changes.
+        """
+        params = {
+            k: v
+            for k, v in {
+                "type": type,
+                "page_size": page_size,
+                "continuation_token": continuation_token,
+                "start_time": start_time,
+            }.items()
+            if v
+        }
+        query = f"?{httpx.QueryParams(params)}" if params else ""
+        res = await self._get(f"/stores/{self.store_id}/changes{query}")
+        changes = [
+            {
+                "operation": (
+                    "delete" if c.get("operation") == "TUPLE_OPERATION_DELETE" else "write"
+                ),
+                "user": c["tuple_key"]["user"],
+                "relation": c["tuple_key"]["relation"],
+                "object": c["tuple_key"]["object"],
+                "timestamp": c.get("timestamp"),
+            }
+            for c in res.get("changes", [])
+        ]
+        return {"changes": changes, "continuation_token": res.get("continuation_token") or None}
 
     async def write_tuples(
         self,
@@ -762,6 +974,7 @@ class OpenFGAConnection:
         list_objects_timeout: float = 10.0,
         list_objects_max_results: int | None = 1000,
         http_client: httpx.AsyncClient | None = None,
+        consistency: Consistency | None = None,
     ):
         self._root = OpenFGAClient(
             api_url,
@@ -775,6 +988,7 @@ class OpenFGAConnection:
             list_objects_max_results=list_objects_max_results,
             api_token=api_token,
             auth=auth,
+            consistency=consistency,
         )
 
     @property

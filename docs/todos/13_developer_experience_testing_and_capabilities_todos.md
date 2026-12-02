@@ -144,8 +144,26 @@ IDs match that file.
   and in grants.** Blocked on `11`'s ARCH3-3 and ARCH3-6.
 - [ ] **DX3-18 — Django/DRF, Flask and ASGI adapters on top of
   `SyncAuthz`.** Blocked on `11`'s ARCH3-2.
-- [ ] **DX3-19 — Consistency, ListUsers, BatchCheck, Expand,
+- [x] **DX3-19 — Consistency, ListUsers, BatchCheck, Expand,
   ReadChanges.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-19-openfga-query-apis.md`](../design/dx3-19-openfga-query-apis.md):
+  - `Consistency` enum, with a per-call `consistency=` on every read
+    and client/connection defaults.
+  - New client calls: `batch_check` (chunked at 50, per-item errors),
+    `list_users` (subjects flattened to `user:x`, `group:g#member`,
+    `user:*`) and `read_changes`.
+  - `bulk_enforce`: cache first, then `batch_check`. It falls back to
+    fan-out on a 404 and now returns results in input order (they used
+    to come back in completion order).
+  - A `HIGHER_CONSISTENCY` request skips the decision-cache read.
+  - New `Authz` methods: `bulk_enforce`, `list_users`, `expand`,
+    `read_changes` and `invalidate_from_changes`. `consistency=` is
+    available on `enforce`, `can`, `require`, `read_tuples` and
+    `SyncAuthz`.
+  - The testkit implements `list_users`.
+  - There is a live test for batch-check, list-users and read-changes
+    (run with `make test-live`).
 - [ ] **DX3-20 — Optional OpenTelemetry tracing extra.**
 - [ ] **DX3-21 — DSL output, `py-authz test`/`check`/`diff`.**
 - [x] **DX3-22 — `py-authz audit purge`.**

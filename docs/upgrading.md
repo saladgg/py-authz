@@ -6,6 +6,11 @@ break or surprise an existing deployment. Newest first.
 
 ## Unreleased
 
+- **`AuthzEngine.bulk_enforce()` returns results in input order** and,
+  against OpenFGA 1.8+, sends cache misses through `/batch-check`
+  (DX3-19). Code that matched results back by `result.request` keeps
+  working. A custom FGA client that has a `batch_check` method must
+  match `OpenFGAClient.batch_check`'s signature.
 - **Model validation is on by default** (ARCH3-12). Every model sync (the
   CLI, `TenantManager`, `MigrationManager`, the control plane and
   `Authz.sync_model()`) now goes through `ModelLifecycle`, which runs

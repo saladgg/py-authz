@@ -8,12 +8,16 @@ Extracted so `AuthzEngine` can be typed against the *shape* it uses
 implements the same shape but doesn't inherit from `OpenFGAClient`) a real
 mypy `arg-type` error on the library's own official test helper, invisible
 only because mypy's `arg-type` check was globally disabled (see DX2-2).
-`explain`/`aclose` are deliberately NOT part of this protocol: both are
+`explain`, `aclose`, `batch_check`, `list_users`, `expand` and
+`read_changes` are deliberately NOT part of this protocol: they are
 optional, duck-typed via `hasattr`/`getattr` at their call sites, so no
-static contract is needed for them.
+static contract is needed for them. `consistency` (DX3-19) is only passed
+when a caller sets it, so a client that predates it keeps working.
 """
 
 from typing import Protocol
+
+from py_authz.core.types import Consistency
 
 
 class FGAClientProtocol(Protocol):
@@ -27,6 +31,7 @@ class FGAClientProtocol(Protocol):
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,
+        consistency: Consistency | None = None,
     ) -> bool: ...
 
     async def list_objects(
@@ -37,6 +42,7 @@ class FGAClientProtocol(Protocol):
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,
+        consistency: Consistency | None = None,
     ) -> list[str]: ...
 
     async def write_tuples(
@@ -53,4 +59,5 @@ class FGAClientProtocol(Protocol):
         object: str | None = None,
         page_size: int | None = None,
         continuation_token: str | None = None,
+        consistency: Consistency | None = None,
     ) -> dict: ...

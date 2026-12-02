@@ -11,7 +11,14 @@ from py_authz.core.enforcement import AuthzEngine
 from py_authz.core.exceptions import ConfigurationError, TenantNotFoundError
 from py_authz.core.logging import logger
 from py_authz.core.model_lifecycle import ModelLifecycle
-from py_authz.core.types import AuthzRequest, ContextualTuple, Identity, Resource
+from py_authz.core.types import (
+    AuthzRequest,
+    BulkAuthzResult,
+    Consistency,
+    ContextualTuple,
+    Identity,
+    Resource,
+)
 from py_authz.modeling.base import Relation, ResourceModel
 
 
@@ -76,6 +83,7 @@ class Authz:
         context: dict | None = None,
         contextual_tuples: list[ContextualTuple] | None = None,
         raise_on_denied: bool | None = None,
+        consistency: Consistency | None = None,
     ) -> bool:
         """
         Enforce an authorization decision.
@@ -107,6 +115,11 @@ class Authz:
                 instead of mutating the (possibly shared, concurrently
                 used) engine's own `raise_on_denied` attribute.
 
+            consistency (Optional[Consistency]):
+                `Consistency.HIGHER_CONSISTENCY` right after a `grant()`/
+                `revoke()` to see it: skips both OpenFGA's and py-authz's
+                caches for this check (DX3-19).
+
         Returns:
             bool:
                 True if access is allowed, False otherwise.
@@ -121,6 +134,7 @@ class Authz:
             resource=_to_resource(resource),
             context=context,
             contextual_tuples=tuple(contextual_tuples) if contextual_tuples else None,
+            consistency=consistency,
         )
         return await self._engine.enforce(request, raise_on_denied=raise_on_denied)
 
@@ -132,6 +146,7 @@ class Authz:
         *,
         context: dict | None = None,
         contextual_tuples: list[ContextualTuple] | None = None,
+        consistency: Consistency | None = None,
     ):
         """
         Supports both:
@@ -196,6 +211,7 @@ class Authz:
             resource=resource_obj,
             context=context,
             contextual_tuples=contextual_tuples,
+            consistency=consistency,
         )
 
     async def require(
@@ -206,6 +222,7 @@ class Authz:
         *,
         context: dict | None = None,
         contextual_tuples: list[ContextualTuple] | None = None,
+        consistency: Consistency | None = None,
     ) -> None:
         """
         Enforce permission and raise if denied.
@@ -239,6 +256,7 @@ class Authz:
             context=context,
             contextual_tuples=contextual_tuples,
             raise_on_denied=True,
+            consistency=consistency,
         )
 
     async def list_objects(
@@ -321,6 +339,7 @@ class Authz:
         object: str | None = None,
         page_size: int | None = None,
         continuation_token: str | None = None,
+        consistency: Consistency | None = None,
     ) -> dict:
         """
         Read relationship tuples matching a (partial) filter — see
@@ -338,7 +357,156 @@ class Authz:
             object=object,
             page_size=page_size,
             continuation_token=continuation_token,
+            **({"consistency": consistency} if consistency else {}),
         )
+
+    # ------------------------------------------------------------------
+    # More OpenFGA queries (DX3-19)
+    # ------------------------------------------------------------------
+
+    async def bulk_enforce(
+        self,
+        checks: "list[tuple[str, Identity, Resource | ResourceModel]]",
+        *,
+        consistency: Consistency | None = None,
+        concurrency: int = 10,
+    ) -> list[BulkAuthzResult]:
+        """
+        Check many `(action, user, resource)` triples at once — cache
+        first, then OpenFGA's `/batch-check` where available. Results are
+        in input order; a failed check is reported on its own result's
+        `error`, never raised. See `AuthzEngine.bulk_enforce`.
+        """
+        requests = [
+            AuthzRequest(
+                identity=user,
+                action=action,
+                resource=_to_resource(resource),
+                consistency=consistency,
+            )
+            for action, user, resource in checks
+        ]
+        return await self._engine.bulk_enforce(requests, concurrency=concurrency)
+
+    def _fga_method(self, name: str):
+        method = getattr(self._engine.fga_client, name, None)
+        if method is None:
+            raise ConfigurationError(
+                f"This FGA client has no {name}(); use OpenFGAClient for this query"
+            )
+        return method
+
+    async def list_users(
+        self,
+        relation: "str | Relation",
+        resource: "Resource | ResourceModel",
+        user_filters: list[str] | None = None,
+        *,
+        context: dict | None = None,
+        contextual_tuples: list[ContextualTuple] | None = None,
+        consistency: Consistency | None = None,
+    ) -> list[str]:
+        """
+        Who holds `relation` on `resource`, following the model
+        (inheritance, parents, usersets) — unlike `read_tuples`, which
+        only sees direct tuples. OpenFGA ListUsers.
+
+        Args:
+            user_filters: subject types to return, e.g. `["user"]`
+                (default) or `["group#member"]`.
+
+        Returns:
+            `"user:alice"`, `"group:eng#member"`, or `"user:*"` for a
+            public grant.
+        """
+        relation_name = relation.name if isinstance(relation, Relation) else relation
+        kwargs: dict = {}
+        if contextual_tuples:
+            kwargs["contextual_tuples"] = [t.to_fga() for t in contextual_tuples]
+        if context:
+            kwargs["context"] = context
+        if consistency:
+            kwargs["consistency"] = consistency
+        return await self._fga_method("list_users")(
+            _to_fga_object(resource), relation_name, user_filters or ["user"], **kwargs
+        )
+
+    async def expand(
+        self,
+        relation: "str | Relation",
+        resource: "Resource | ResourceModel",
+        *,
+        consistency: Consistency | None = None,
+    ) -> dict:
+        """One level of the userset tree for `resource#relation` (OpenFGA
+        Expand) — the raw `tree.root` node, for debugging a model."""
+        relation_name = relation.name if isinstance(relation, Relation) else relation
+        kwargs = {"consistency": consistency} if consistency else {}
+        return await self._fga_method("expand")(
+            relation_name, _to_fga_object(resource), **kwargs
+        )
+
+    async def read_changes(
+        self,
+        *,
+        type: str | None = None,
+        page_size: int | None = None,
+        continuation_token: str | None = None,
+        start_time: str | None = None,
+    ) -> dict:
+        """Tuple changes in order (OpenFGA ReadChanges) — see
+        `OpenFGAClient.read_changes`."""
+        return await self._fga_method("read_changes")(
+            type=type,
+            page_size=page_size,
+            continuation_token=continuation_token,
+            start_time=start_time,
+        )
+
+    async def invalidate_from_changes(
+        self,
+        continuation_token: str | None = None,
+        *,
+        type: str | None = None,
+        page_size: int = 100,
+        start_time: str | None = None,
+    ) -> str | None:
+        """
+        Drop cached decisions affected by tuples written since
+        `continuation_token` — including writes made by other systems,
+        which `grant()`/`revoke()` never see (DX3-19).
+
+        For each changed tuple with a plain subject (`user:alice`), every
+        cached decision for that subject is dropped. A userset or
+        wildcard subject (`group:eng#member`, `user:*`) can change anyone's
+        access, so it purges this engine's whole cache namespace.
+
+        Run it on a timer and pass back the token it returns (store it if
+        you need to survive restarts). The first call, with no token,
+        reads the whole change log; pass `start_time` to begin later.
+
+        Returns:
+            The continuation token to pass next time.
+        """
+        token = continuation_token
+        while True:
+            page = await self.read_changes(
+                type=type,
+                page_size=page_size,
+                continuation_token=token,
+                start_time=None if token else start_time,
+            )
+            changes = page["changes"]
+            subjects = {change["user"] for change in changes}
+            if any("#" in s or s.endswith(":*") for s in subjects):
+                await self._engine.purge_cache()
+            else:
+                for subject in subjects:
+                    await self._engine.invalidate_identity(subject)
+            next_token = page["continuation_token"] or token
+            if len(changes) < page_size or next_token == token:
+                return next_token
+            token = next_token
 
     async def grant(
         self,

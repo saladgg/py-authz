@@ -108,6 +108,7 @@ class InMemoryFGAClient:
         object: str | None = None,
         page_size: int | None = None,  # noqa: ARG002 — accepted for parity, no real paging
         continuation_token: str | None = None,  # noqa: ARG002 — ditto
+        consistency=None,  # noqa: ARG002 — always consistent
     ) -> dict:
         """See `OpenFGAClient.read_tuples()` — same filter/return shape,
         minus real pagination (this fake never has enough tuples for it
@@ -145,6 +146,7 @@ class InMemoryFGAClient:
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,  # noqa: ARG002 — accepted for parity
+        consistency=None,  # noqa: ARG002 — always consistent
     ) -> bool:
         if self.strict:
             self._validate_query(user, relation, object.split(":", 1)[0])
@@ -161,6 +163,7 @@ class InMemoryFGAClient:
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,  # noqa: ARG002 — accepted for parity
+        consistency=None,  # noqa: ARG002 — always consistent
     ) -> list[str]:
         if self.strict:
             self._validate_query(user, relation, type)
@@ -170,6 +173,32 @@ class InMemoryFGAClient:
         candidates = {obj for _u, _r, obj in self._tuples | extra if obj.startswith(prefix)}
 
         return sorted(o for o in candidates if self._check(user, relation, o, extra))
+
+    async def list_users(
+        self,
+        object: str,
+        relation: str,
+        user_filters: list[str],
+        *,
+        contextual_tuples: list[dict] | None = None,
+        context: dict | None = None,  # noqa: ARG002 — accepted for parity
+        consistency=None,  # noqa: ARG002 — always consistent
+    ) -> list[str]:
+        """See `OpenFGAClient.list_users` (DX3-19): every subject seen in
+        a tuple whose type matches `user_filters` and that passes
+        `check`."""
+        extra = {(t["user"], t["relation"], t["object"]) for t in (contextual_tuples or [])}
+        if self.strict:
+            self._require_relation(object.split(":", 1)[0], relation)
+
+        def wanted(subject: str) -> bool:
+            type_name, _, rest = subject.partition(":")
+            _, _, userset_relation = rest.partition("#")
+            spec = f"{type_name}#{userset_relation}" if userset_relation else type_name
+            return spec in user_filters
+
+        subjects = {u for u, _r, _o in self._tuples | extra if wanted(u)}
+        return sorted(u for u in subjects if self._check(u, relation, object, extra))
 
     async def aclose(self) -> None:
         return None
