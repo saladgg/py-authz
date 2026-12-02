@@ -3,6 +3,7 @@ import pytest
 from py_authz.core import migrations_manager as mm_module
 from py_authz.core.exceptions import TenantNotFoundError
 from py_authz.core.migrations_manager import MigrationManager
+from py_authz.core.model_lifecycle import ModelPlan, ModelSyncResult
 from py_authz.core.model_registry import InMemoryModelRegistry
 from py_authz.core.tenant_store import InMemoryTenantStore
 
@@ -47,14 +48,48 @@ class FakeModelSync:
         return "model-new"
 
 
+class FakeConnection:
+    def __init__(self, api_url, **kwargs):
+        self.api_url = api_url
+        self.closed = False
+
+    def client(self, store_id=None, model_id=None):
+        return FakeOpenFGAClient(api_url=self.api_url, store_id=store_id, model_id=model_id)
+
+    async def aclose(self):
+        self.closed = True
+
+
+class FakeLifecycle:
+    """`ModelLifecycle` stand-in: the outcome comes from `FakeModelSync`'s
+    queued values; like the real one it records the active model in the
+    registry on every tenant sync, and `plan()` uploads nothing."""
+
+    def __init__(self, model_registry=None):
+        self.model_registry = model_registry
+        self.plans = 0
+
+    async def sync(self, client, *, tenant_id=None, force=False):
+        syncer = FakeModelSync(client)
+        model_id = await syncer.sync(force=force)
+        if self.model_registry is not None:
+            await self.model_registry.set(tenant_id, model_id)
+        return ModelSyncResult(model_id=model_id, changed=syncer.last_sync_changed, previous=None)
+
+    async def plan(self, client):
+        self.plans += 1
+        current = await client.get_latest_model()
+        return ModelPlan(would_change=current is None, current=current, proposed={})
+
+
 @pytest.fixture(autouse=True)
 def patch_dependencies(monkeypatch):
     FakeOpenFGAClient.instances = []
     FakeModelSync.instances = []
     FakeModelSync.return_values = []
     FakeModelSync.changed_values = []
-    monkeypatch.setattr(mm_module, "OpenFGAClient", FakeOpenFGAClient)
-    monkeypatch.setattr(mm_module, "ModelSync", FakeModelSync)
+    monkeypatch.setattr(mm_module, "OpenFGAConnection", FakeConnection)
+    monkeypatch.setattr(mm_module, "ModelLifecycle", FakeLifecycle)
 
 
 @pytest.mark.asyncio
@@ -89,7 +124,6 @@ async def test_migrate_tenant_noop_when_model_unchanged():
     result = await mgr.migrate_tenant("t1")
 
     assert result == "model-1"
-    # registry should not be updated since model didn't change
     assert await registry.get("t1") == "model-1"
 
 
@@ -121,9 +155,9 @@ async def test_migrate_tenant_noop_derived_from_syncer_not_stale_registry():
     result = await mgr.migrate_tenant("t1")
 
     assert result == "model-new"
-    # Never written, since it was a noop — model_registry is a
-    # write-target on change only, never read back for the decision.
-    assert await registry.get("t1") is None
+    # The registry is a write target (it now always holds the active
+    # model, for pinning — ARCH3-13), never read back for the decision.
+    assert await registry.get("t1") == "model-new"
 
 
 @pytest.mark.asyncio
@@ -148,8 +182,6 @@ async def test_migrate_tenant_updates_registry_on_change():
     assert result == "model-new"
     assert await registry.get("t1") == "model-new"
     assert FakeOpenFGAClient.instances[0].store_id == "store-1"
-    # Regression guard: each tenant's client must be closed, not leaked.
-    assert FakeOpenFGAClient.instances[0].aclose_called is True
 
 
 @pytest.mark.asyncio
@@ -175,7 +207,6 @@ async def test_migrate_all_iterates_tenants():
     assert result.failed == {}
     assert await registry.get("t1") == "model-a"
     assert await registry.get("t2") == "model-b"
-    assert all(c.aclose_called for c in FakeOpenFGAClient.instances)
 
 
 @pytest.mark.asyncio
@@ -213,20 +244,14 @@ async def test_migrate_all_isolates_per_tenant_failures():
 
 
 @pytest.mark.asyncio
-async def test_migrate_tenant_closes_client_even_when_sync_raises(monkeypatch):
-    """Regression test: a client leak per tenant is especially bad in a
-    command meant to loop over every tenant (see DX-5's `migrate`)."""
+async def test_migrate_tenant_propagates_a_sync_failure(monkeypatch):
     tenants = InMemoryTenantStore()
     await tenants.set("t1", "store-1")
 
-    class RaisingModelSync:
-        def __init__(self, fga_client):
-            self.fga_client = fga_client
+    async def failing_sync(self, client, *, tenant_id=None, force=False):
+        raise RuntimeError("openfga unreachable")
 
-        async def sync(self, force=False):
-            raise RuntimeError("openfga unreachable")
-
-    monkeypatch.setattr(mm_module, "ModelSync", RaisingModelSync)
+    monkeypatch.setattr(FakeLifecycle, "sync", failing_sync)
 
     mgr = MigrationManager(
         api_url="http://fake",
@@ -237,7 +262,29 @@ async def test_migrate_tenant_closes_client_even_when_sync_raises(monkeypatch):
     with pytest.raises(RuntimeError, match="openfga unreachable"):
         await mgr.migrate_tenant("t1")
 
-    assert FakeOpenFGAClient.instances[0].aclose_called is True
+
+def test_requires_a_connection_or_an_api_url():
+    from py_authz.core.exceptions import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="connection or an api_url"):
+        MigrationManager(tenant_store=InMemoryTenantStore())
+
+
+@pytest.mark.asyncio
+async def test_aclose_closes_only_a_connection_it_opened():
+    own = MigrationManager(api_url="http://fake", tenant_store=InMemoryTenantStore())
+    await own.aclose()
+    assert own.connection.closed is True
+
+    shared = FakeConnection("http://shared")
+    lifecycle = FakeLifecycle(model_registry=InMemoryModelRegistry())
+    borrowed = MigrationManager(
+        connection=shared, tenant_store=InMemoryTenantStore(), model_lifecycle=lifecycle
+    )
+    await borrowed.aclose()
+    assert shared.closed is False
+    # A passed lifecycle's registry is the one the manager reports.
+    assert borrowed.model_registry is lifecycle.model_registry
 
 
 # ----------------------------------------------------------------------
@@ -266,18 +313,18 @@ async def test_dry_run_tenant_does_not_upload_or_persist(monkeypatch):
 
     registry = InMemoryModelRegistry()
 
-    def _exploding_model_sync(*a, **kw):
-        raise AssertionError("dry_run_tenant must not construct ModelSync")
+    async def _exploding_sync(*a, **kw):
+        raise AssertionError("dry_run_tenant must not sync")
 
-    monkeypatch.setattr(mm_module, "ModelSync", _exploding_model_sync)
+    monkeypatch.setattr(FakeLifecycle, "sync", _exploding_sync)
 
     mgr = MigrationManager(api_url="http://fake", tenant_store=tenants, model_registry=registry)
 
     would_change = await mgr.dry_run_tenant("t1")
 
-    assert isinstance(would_change, bool)
+    assert would_change is True
+    assert mgr.model_lifecycle.plans == 1
     assert await registry.get("t1") is None  # nothing persisted
-    assert FakeOpenFGAClient.instances[0].aclose_called is True
 
 
 @pytest.mark.asyncio

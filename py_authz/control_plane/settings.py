@@ -12,6 +12,7 @@ scope) has one place to stay in sync with.
 import os
 from dataclasses import dataclass, field
 
+from py_authz.clients.openfga_auth import OpenFGACredentials
 from py_authz.core.exceptions import ConfigurationError
 
 
@@ -143,12 +144,47 @@ class ControlPlaneSettings:
     prometheus_metrics: bool = False
     metrics_token: str | None = None
 
+    #: Credentials for the product OpenFGA (SEC3-5): `FGA_API_TOKEN` (a
+    #: preshared key), or `FGA_CLIENT_ID`/`FGA_CLIENT_SECRET`/
+    #: `FGA_TOKEN_URL` (+ `FGA_API_AUDIENCE`, `FGA_API_SCOPES`) for OIDC.
+    fga_credentials: OpenFGACredentials = field(default_factory=OpenFGACredentials)
+
+    #: Credentials for the RBAC OpenFGA: the same variables prefixed
+    #: `CONTROL_PLANE_FGA_`. `None` (none of them set) reuses
+    #: `fga_credentials` when the RBAC store is on the product server.
+    rbac_fga_credentials: OpenFGACredentials | None = None
+
+    #: Silence the startup warning about the RBAC store sharing an
+    #: unauthenticated OpenFGA with the product (SEC3-5). Only for local
+    #: development.
+    allow_shared_unauthenticated_fga: bool = False
+
     extra: dict = field(default_factory=dict)
+
+    @property
+    def rbac_shares_product_fga(self) -> bool:
+        """Whether the RBAC store lives on the product OpenFGA server."""
+        return self.rbac_fga_api_url.rstrip("/") == self.fga_api_url.rstrip("/")
+
+    def effective_rbac_fga_credentials(self) -> OpenFGACredentials:
+        """`rbac_fga_credentials`, falling back to the product's when the
+        RBAC store shares the product server."""
+        if self.rbac_fga_credentials is not None:
+            return self.rbac_fga_credentials
+        if self.rbac_shares_product_fga:
+            return self.fga_credentials
+        return OpenFGACredentials()
 
     @classmethod
     def from_env(cls) -> "ControlPlaneSettings":
         fga_api_url = _required("FGA_API_URL")
+        rbac_credentials = OpenFGACredentials.from_env("CONTROL_PLANE_FGA_")
         return cls(
+            fga_credentials=OpenFGACredentials.from_env("FGA_"),
+            rbac_fga_credentials=rbac_credentials if rbac_credentials.configured else None,
+            allow_shared_unauthenticated_fga=_env_bool(
+                "CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA", False
+            ),
             fga_api_url=fga_api_url,
             rbac_fga_api_url=os.environ.get("CONTROL_PLANE_FGA_API_URL", fga_api_url),
             rbac_fga_store_id=_required("CONTROL_PLANE_FGA_STORE_ID"),

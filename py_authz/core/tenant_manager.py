@@ -2,10 +2,10 @@ import json
 import re
 from contextlib import asynccontextmanager
 
-from py_authz.clients.openfga import OpenFGAClient
-from py_authz.core.exceptions import InvalidAuthzRequest
+from py_authz.clients.openfga import OpenFGAConnection
+from py_authz.core.exceptions import ConfigurationError, InvalidAuthzRequest
 from py_authz.core.logging import logger
-from py_authz.core.model_sync import ModelSync
+from py_authz.core.model_lifecycle import ModelLifecycle
 from py_authz.core.tenant_store import TenantStore
 
 #: Conservative default allowlist for a `tenant_id` reaching `provision()`
@@ -24,20 +24,31 @@ class TenantManager:
 
     Responsibilities:
         - create store
-        - sync model
+        - sync model (through `ModelLifecycle`, which also records the
+          tenant's model in the registry, when one is configured)
         - persist mapping
     """
 
     def __init__(
         self,
         *,
-        api_url: str,
         tenant_store: TenantStore,
+        api_url: str | None = None,
+        connection: OpenFGAConnection | None = None,
         lock_manager=None,
         tenant_id_pattern: "re.Pattern[str] | str | None" = None,
+        model_lifecycle: ModelLifecycle | None = None,
     ):
         """
         Args:
+            connection: the shared `OpenFGAConnection` (ARCH3-11) — carries
+                credentials, timeouts and retries. Alternatively pass
+                `api_url` and the manager opens (and `aclose()` closes) its
+                own unauthenticated connection.
+            model_lifecycle: how a new store's model is synced (ARCH3-12):
+                model factory, validator, registry and version store.
+                Defaults to `ModelLifecycle()` (global registry, validator
+                on).
             tenant_id_pattern: overrides `DEFAULT_TENANT_ID_PATTERN` — a
                 compiled `re.Pattern` or a pattern string, matched with
                 `fullmatch()` against every `tenant_id` passed to
@@ -46,7 +57,12 @@ class TenantManager:
                 `MultiTenantAuthz` via an unauthenticated header) could
                 force unbounded, arbitrarily-named OpenFGA store creation.
         """
-        self.api_url = api_url
+        if connection is None and not api_url:
+            raise ConfigurationError("TenantManager needs a connection or an api_url")
+        self._owns_connection = connection is None
+        self.connection = connection or OpenFGAConnection(api_url)  # type: ignore[arg-type]
+        self.api_url = self.connection.api_url
+        self.model_lifecycle = model_lifecycle or ModelLifecycle()
         self.tenant_store = tenant_store
         self.lock_manager = lock_manager
         self._tenant_id_pattern = (
@@ -88,7 +104,7 @@ class TenantManager:
             if existing:
                 return existing
 
-            client = OpenFGAClient.for_tenant(api_url=self.api_url)
+            client = self.connection.client()
             # Assigned only once `create_store()` succeeds. Referencing an
             # unassigned `store_id` in the log line below used to raise
             # `UnboundLocalError` when `create_store()` itself failed,
@@ -96,10 +112,9 @@ class TenantManager:
             store_id: str | None = None
             try:
                 store_id = await client.create_store(name=tenant_id)
-                client.store_id = store_id
+                client = self.connection.client(store_id)
 
-                syncer = ModelSync(client)
-                await syncer.sync(force=True)
+                await self.model_lifecycle.sync(client, tenant_id=tenant_id, force=True)
 
                 await self.tenant_store.set(tenant_id, store_id)
 
@@ -142,8 +157,12 @@ class TenantManager:
                             )
                         )
                 raise
-            finally:
-                await client.aclose()
+
+    async def aclose(self) -> None:
+        """Close the connection this manager opened from `api_url` (a
+        `connection` passed in is left to its owner)."""
+        if self._owns_connection:
+            await self.connection.aclose()
 
     async def deprovision(self, tenant_id: str, *, model_registry=None) -> None:
         """
@@ -174,12 +193,8 @@ class TenantManager:
             tenant_id: The tenant to deprovision.
             model_registry: Optional `ModelRegistry`-shaped object (see
                 `core/model_registry.py`) whose row for `tenant_id`
-                should also be removed. Defaults to `None` for backward
-                compatibility with existing `TenantManager` construction,
-                which doesn't take one — an orphaned `tenant_models` row
-                left behind without it is harmless (nothing reads it once
-                `tenant_store` no longer resolves that `tenant_id`), just
-                not cleaned up.
+                should also be removed. Defaults to the model lifecycle's
+                registry, if it has one.
 
         Raises:
             InvalidAuthzRequest: if `tenant_id` doesn't match
@@ -201,29 +216,25 @@ class TenantManager:
             )
             return
 
-        client = OpenFGAClient.for_tenant(api_url=self.api_url, store_id=store_id)
+        client = self.connection.client(store_id)
         try:
-            try:
-                await client.delete_store(store_id)
-            except Exception:
-                logger.exception(
-                    json.dumps(
-                        {"event": "deprovision_failed", "tenant": tenant_id, "store_id": store_id}
-                    )
-                )
-                raise
-
-            await self.tenant_store.delete(tenant_id)
-            if model_registry is not None:
-                await model_registry.delete(tenant_id)
-
-            logger.info(
+            await client.delete_store(store_id)
+        except Exception:
+            logger.exception(
                 json.dumps(
-                    {"event": "deprovision_success", "tenant": tenant_id, "store_id": store_id}
+                    {"event": "deprovision_failed", "tenant": tenant_id, "store_id": store_id}
                 )
             )
-        finally:
-            await client.aclose()
+            raise
+
+        await self.tenant_store.delete(tenant_id)
+        registry = model_registry or self.model_lifecycle.model_registry
+        if registry is not None:
+            await registry.delete(tenant_id)
+
+        logger.info(
+            json.dumps({"event": "deprovision_success", "tenant": tenant_id, "store_id": store_id})
+        )
 
     @asynccontextmanager
     async def _provision_lock(self, tenant_id: str):

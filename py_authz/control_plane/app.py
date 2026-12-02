@@ -22,7 +22,7 @@ from py_authz.audit.batching import BatchingAuditLogger
 from py_authz.audit.postgres import PostgresAuditLogger, PostgresAuditQuery
 from py_authz.cache.memory import InMemoryCache
 from py_authz.cache.redis import RedisCache
-from py_authz.clients.openfga import OpenFGAClient
+from py_authz.clients.openfga import OpenFGAClient, OpenFGAConnection
 from py_authz.control_plane import rbac_model
 from py_authz.control_plane.bootstrap import BreakGlassBootstrapper
 from py_authz.control_plane.errors import authz_error_handler
@@ -49,7 +49,7 @@ from py_authz.core.locks import InProcessLockManager, RedisLockManager
 from py_authz.core.logging import setup_logging
 from py_authz.core.metrics import Metrics
 from py_authz.core.migrations_manager import MigrationManager
-from py_authz.core.model_sync import ModelSync
+from py_authz.core.model_lifecycle import ModelLifecycle
 from py_authz.core.tenant_manager import TenantManager
 from py_authz.core.tenant_resolver import StoreBackedResolver
 from py_authz.storage.postgres import PostgresModelRegistry, PostgresTenantStore
@@ -167,6 +167,28 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
     if app.state._redis_client is not None:
         stack.push_async_callback(app.state._redis_client.aclose)
 
+    app.state.redis_cache = (
+        RedisCache(client=app.state._redis_client) if app.state._redis_client is not None else None
+    )
+
+    # One connection (pool, credentials, timeouts, retries) per OpenFGA
+    # server, shared by every tenant (ARCH3-11, SEC3-5).
+    fga_connection = OpenFGAConnection(
+        settings.fga_api_url, auth=settings.fga_credentials.build_auth()
+    )
+    stack.push_async_callback(fga_connection.aclose)
+    app.state.fga_connection = fga_connection
+
+    # The single model-sync path (ARCH3-12): validated, recorded in the
+    # model registry and version history, and the store's cached
+    # decisions purged on change — for provisioning, `/models/sync`,
+    # rollback and migrations alike.
+    app.state.model_lifecycle = ModelLifecycle(
+        model_registry=app.state.model_registry,
+        version_store=app.state.model_version_store,
+        cache=app.state.redis_cache,
+    )
+
     # REL3-2: provisioning was unlocked here, so a double-clicked "Create
     # tenant" (or two replicas) created two OpenFGA stores and orphaned
     # one. Redis-backed when configured (coordinates across replicas),
@@ -177,18 +199,15 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         else InProcessLockManager()
     )
     app.state.tenant_manager = TenantManager(
-        api_url=settings.fga_api_url,
+        connection=fga_connection,
         tenant_store=app.state.tenant_store,
         lock_manager=lock_manager,
+        model_lifecycle=app.state.model_lifecycle,
     )
     app.state.migration_manager = MigrationManager(
-        api_url=settings.fga_api_url,
+        connection=fga_connection,
         tenant_store=app.state.tenant_store,
-        model_registry=app.state.model_registry,
-    )
-
-    app.state.redis_cache = (
-        RedisCache(client=app.state._redis_client) if app.state._redis_client is not None else None
+        model_lifecycle=app.state.model_lifecycle,
     )
 
     # CP-16: service-account auth lockout. Redis-backed (shared across
@@ -208,8 +227,7 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         app.state.service_account_rate_limiter = InMemoryRateLimiter(rate_limit_policy)
 
     app.state.multi_tenant_authz = MultiTenantAuthz(
-        api_url=settings.fga_api_url,
-        model_id=None,
+        connection=fga_connection,
         tenant_resolver=StoreBackedResolver(app.state.tenant_store),
         # Explicit provisioning only (`POST /tenants`/`.../provision`,
         # CP-4) — a management API must never silently create a tenant's
@@ -226,14 +244,11 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
 
     # The dogfooded RBAC store — its own dedicated OpenFGA store, never
     # mixed with any tenant's (see rbac_model.py's module docstring).
-    rbac_fga_client = OpenFGAClient.for_tenant(
-        api_url=settings.rbac_fga_api_url,
-        store_id=settings.rbac_fga_store_id,
-        model_id=settings.rbac_fga_model_id,
-    )
-    stack.push_async_callback(rbac_fga_client.aclose)
-    rbac_syncer = ModelSync(rbac_fga_client, model_factory=rbac_model.generate_rbac_model)
-    rbac_fga_client.model_id = await rbac_syncer.sync()
+    rbac_connection = _rbac_connection(settings, fga_connection)
+    if rbac_connection is not fga_connection:
+        stack.push_async_callback(rbac_connection.aclose)
+    rbac_fga_client = rbac_connection.client(settings.rbac_fga_store_id, settings.rbac_fga_model_id)
+    await ModelLifecycle(model_factory=rbac_model.generate_rbac_model).sync(rbac_fga_client)
 
     # REL3-19: a short-TTL decision cache. Every request runs at least one
     # role check, and `/auth/me` up to five. Writes drop the principal's
@@ -269,6 +284,35 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         expected_typ=settings.oidc_expected_typ,
         allowed_azp=settings.oidc_allowed_azp,
     )
+
+
+def _rbac_connection(
+    settings: ControlPlaneSettings, fga_connection: OpenFGAConnection
+) -> OpenFGAConnection:
+    """
+    The connection for the RBAC store: the product one when both URL and
+    credentials match, else its own.
+
+    SEC3-5: an RBAC store on the product's unauthenticated OpenFGA can be
+    rewritten by anything that can reach that server (every product
+    service): `ListStores` finds it, one write makes the caller
+    `system#owner`. Warn loudly unless explicitly allowed.
+    """
+    credentials = settings.effective_rbac_fga_credentials()
+    shared_unauthenticated = settings.rbac_shares_product_fga and not credentials.configured
+    if shared_unauthenticated and not settings.allow_shared_unauthenticated_fga:
+        logger.warning(
+            "SECURITY: the control-plane RBAC store shares the product's OpenFGA "
+            "server (%s) with no OpenFGA authentication. Any service that can reach "
+            "OpenFGA can grant itself system#owner. Run the RBAC store on a separate, "
+            "authenticated OpenFGA (CONTROL_PLANE_FGA_API_URL + CONTROL_PLANE_FGA_API_TOKEN "
+            "or client credentials), or set CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA="
+            "true for local development.",
+            settings.fga_api_url,
+        )
+    if settings.rbac_shares_product_fga and credentials == settings.fga_credentials:
+        return fga_connection
+    return OpenFGAConnection(settings.rbac_fga_api_url, auth=credentials.build_auth())
 
 
 def _wire_readiness_checks(

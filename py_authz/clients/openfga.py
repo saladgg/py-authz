@@ -1,7 +1,11 @@
+import copy
+
 import httpx
 
 from py_authz.clients.expand_path import find_path
+from py_authz.clients.openfga_auth import PresharedKeyAuth
 from py_authz.core.exceptions import (
+    ConfigurationError,
     ExternalServiceError,
     ServiceTimeout,
     ServiceUnavailable,
@@ -94,9 +98,15 @@ class OpenFGAClient:
         idempotent_writes: bool = True,
         list_objects_timeout: float = 10.0,
         list_objects_max_results: int | None = 1000,
+        api_token: str | None = None,
+        auth: httpx.Auth | None = None,
     ):
         """
         Initialize the OpenFGA client.
+
+        Prefer `OpenFGAConnection(...).client(store_id, model_id)` when
+        talking to more than one store: every client built that way shares
+        one connection pool, credentials and retry policy (ARCH3-11).
 
         Args:
             api_url (str):
@@ -142,7 +152,20 @@ class OpenFGAClient:
                 as possibly truncated and logs and counts it (REL3-17).
                 Match it to your server's setting; `None` disables the
                 check.
+
+            api_token (Optional[str]):
+                OpenFGA preshared key (`OPENFGA_AUTHN_METHOD=preshared`),
+                sent as `Authorization: Bearer <key>` (SEC3-5).
+
+            auth (Optional[httpx.Auth]):
+                Any other `httpx.Auth`, e.g.
+                `py_authz.clients.openfga_auth.ClientCredentialsAuth` for
+                OpenFGA's OIDC authn. Mutually exclusive with `api_token`.
+                Ignored when `http_client` is given (configure auth on that
+                client instead).
         """
+        if api_token and auth is not None:
+            raise ConfigurationError("Pass either api_token or auth, not both")
         self.api_url = api_url.rstrip("/")
         self.store_id = store_id
         self.model_id = model_id
@@ -152,10 +175,40 @@ class OpenFGAClient:
         self.list_objects_timeout = list_objects_timeout
         self.list_objects_max_results = list_objects_max_results
 
+        if api_token:
+            auth = PresharedKeyAuth(api_token)
+        self.auth = auth
+
+        # A view made by `with_store()` shares its parent's pool and leaves
+        # it open on `aclose()`; only the client that created (or was
+        # handed) the pool closes it.
+        self._owns_client = True
         self._client = http_client or httpx.AsyncClient(
             base_url=self.api_url,
             timeout=self.timeout,
+            auth=auth,
         )
+
+    @property
+    def authenticated(self) -> bool:
+        """Whether requests carry OpenFGA credentials (`api_token`/`auth`)."""
+        return self.auth is not None
+
+    def with_store(self, store_id: str | None, model_id: str | None = None) -> "OpenFGAClient":
+        """
+        A client for another store that shares this one's connection pool,
+        credentials, timeouts and retry policy (ARCH3-11).
+
+        The view owns nothing: its `aclose()` is a no-op, so dropping it
+        (e.g. `MultiTenantAuthz` evicting a tenant) can never close a pool
+        a concurrent request is still using. Close the parent (or the
+        `OpenFGAConnection`) once, at shutdown.
+        """
+        view = copy.copy(self)
+        view.store_id = store_id
+        view.model_id = model_id
+        view._owns_client = False
+        return view
 
     @classmethod
     def for_tenant(
@@ -168,6 +221,8 @@ class OpenFGAClient:
         max_retries: int = 2,
         http_client: httpx.AsyncClient | None = None,
         idempotent_writes: bool = True,
+        api_token: str | None = None,
+        auth: httpx.Auth | None = None,
     ) -> "OpenFGAClient":
         """
         Construct an `OpenFGAClient` scoped to one tenant's store.
@@ -191,6 +246,11 @@ class OpenFGAClient:
             timeout: Request timeout in seconds.
             max_retries: Number of retry attempts for transient failures.
             http_client: Optional injected HTTP client (useful for testing).
+            api_token, auth: OpenFGA credentials (SEC3-5) — see `__init__`.
+
+        Each call builds a client with its own connection pool. Code that
+        resolves many stores should use `OpenFGAConnection.client()`
+        instead (ARCH3-11).
         """
         return cls(
             api_url=api_url,
@@ -200,6 +260,8 @@ class OpenFGAClient:
             max_retries=max_retries,
             http_client=http_client,
             idempotent_writes=idempotent_writes,
+            api_token=api_token,
+            auth=auth,
         )
 
     async def check(
@@ -433,7 +495,12 @@ class OpenFGAClient:
         )
 
     async def aclose(self) -> None:
+        if not self._owns_client:
+            return
         await self._client.aclose()
+        close_auth = getattr(self.auth, "aclose", None)
+        if close_auth is not None:
+            await close_auth()
 
     def _tuple(self, user: str, relation: str, object: str) -> dict:
         return {
@@ -658,6 +725,87 @@ class OpenFGAClient:
                 json=payload,
                 idempotent=self.idempotent_writes,
             )
+
+
+class OpenFGAConnection:
+    """
+    One OpenFGA server: a shared connection pool plus credentials,
+    timeouts and retry policy (ARCH3-11).
+
+    Build one per OpenFGA server and process, hand it to
+    `MultiTenantAuthz`, `TenantManager`, `MigrationManager` and
+    `ModelLifecycle`, and get per-store clients from `client()`. Those
+    clients are lightweight views over the shared pool: they cost nothing
+    to create and their `aclose()` is a no-op, so evicting a tenant can't
+    close a pool another request is using. Close the connection itself
+    once, at shutdown (`await conn.aclose()` or `async with`).
+
+    Before this, every tenant got its own `httpx` pool (up to
+    `max_cached_tenants` of them), multi-tenant code had no way to set
+    credentials, timeouts or retries, and LRU eviction closed an `Authz` a
+    concurrent request still held.
+
+    Args are `OpenFGAClient`'s, minus the per-store ones. Credentials:
+    `api_token` for a preshared key, or `auth` for anything else (see
+    `py_authz.clients.openfga_auth`).
+    """
+
+    def __init__(
+        self,
+        api_url: str,
+        *,
+        api_token: str | None = None,
+        auth: httpx.Auth | None = None,
+        timeout: float = 2.0,
+        max_retries: int = 2,
+        idempotent_writes: bool = True,
+        list_objects_timeout: float = 10.0,
+        list_objects_max_results: int | None = 1000,
+        http_client: httpx.AsyncClient | None = None,
+    ):
+        self._root = OpenFGAClient(
+            api_url,
+            None,
+            None,
+            timeout=timeout,
+            max_retries=max_retries,
+            http_client=http_client,
+            idempotent_writes=idempotent_writes,
+            list_objects_timeout=list_objects_timeout,
+            list_objects_max_results=list_objects_max_results,
+            api_token=api_token,
+            auth=auth,
+        )
+
+    @property
+    def api_url(self) -> str:
+        return self._root.api_url
+
+    @property
+    def authenticated(self) -> bool:
+        """Whether requests carry OpenFGA credentials."""
+        return self._root.authenticated
+
+    def client(self, store_id: str | None = None, model_id: str | None = None) -> OpenFGAClient:
+        """A client for `store_id` sharing this connection's pool (see `with_store`)."""
+        return self._root.with_store(store_id, model_id)
+
+    async def ping(self) -> None:
+        """OpenFGA `GET /healthz` over this connection."""
+        await self._root.ping()
+
+    async def aclose(self) -> None:
+        """Close the shared pool (and the token client, if any)."""
+        await self._root.aclose()
+
+    async def __aenter__(self) -> "OpenFGAConnection":
+        return self
+
+    async def __aexit__(self, *exc_info) -> None:
+        await self.aclose()
+
+    def __repr__(self) -> str:
+        return f"OpenFGAConnection({self.api_url!r}, authenticated={self.authenticated})"
 
 
 def _error_message(response: httpx.Response) -> str | None:

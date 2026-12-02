@@ -1,11 +1,16 @@
 import asyncio
 import contextlib
+import json
+import time
+import warnings
 from collections import OrderedDict
+from typing import cast
 
-from py_authz.clients.openfga import OpenFGAClient
+from py_authz.clients.openfga import OpenFGAClient, OpenFGAConnection
 from py_authz.core.enforcement import AuthzEngine
-from py_authz.core.exceptions import TenantNotFoundError
-from py_authz.core.model_sync import ModelSync
+from py_authz.core.exceptions import ConfigurationError, TenantNotFoundError
+from py_authz.core.logging import logger
+from py_authz.core.model_lifecycle import ModelLifecycle
 from py_authz.core.types import AuthzRequest, ContextualTuple, Identity, Resource
 from py_authz.modeling.base import Relation, ResourceModel
 
@@ -283,26 +288,30 @@ class Authz:
             contextual_tuples=contextual_tuples,
         )
 
-    async def sync_model(self) -> str:
+    async def sync_model(self, lifecycle: ModelLifecycle | None = None) -> str:
         """
-        Generate and sync model with OpenFGA.
+        Generate, validate and sync the model with OpenFGA.
+
+        Args:
+            lifecycle: how to sync (ARCH3-12). Defaults to
+                `ModelLifecycle()`: the global registry's model, validated
+                with `DefaultModelValidator`. Also purges this engine's
+                cache after a change.
 
         Returns:
-            str: new model_id
+            str: the active model_id
+
+        Needs a real `OpenFGAClient` (model read/write endpoints are not
+        part of `FGAClientProtocol`), not `testkit.InMemoryFGAClient`.
         """
         if not self._engine.fga_client:
             raise RuntimeError("FGA client not configured")
 
-        # `ModelSync` needs OpenFGA's real store-management API
-        # (`get_latest_model`/`create_store`, beyond the check/write/list
-        # surface `FGAClientProtocol` declares — see `core/protocols.py`)
-        # — i.e. a real `OpenFGAClient`, not `testkit.InMemoryFGAClient`.
-        # Calling `sync_model()` against a fake-backed `Authz` will raise
-        # `AttributeError` at runtime; that's an inherent, pre-existing
-        # limitation of `sync_model()` itself, not something this ignore
-        # introduces (see DX2-2).
-        syncer = ModelSync(self._engine.fga_client)  # type: ignore[arg-type]
-        return await syncer.sync()
+        lifecycle = lifecycle or ModelLifecycle()
+        result = await lifecycle.sync(self._engine.fga_client)
+        if result.changed:
+            await self._engine.purge_cache()
+        return result.model_id
 
     async def read_tuples(
         self,
@@ -545,46 +554,54 @@ class MultiTenantAuthz:
     """
     Multi-tenant wrapper around Authz.
 
-    `for_tenant()` caches one `Authz`/`AuthzEngine`/`OpenFGAClient` triple
-    per tenant — every distinct tenant a process resolves holds one open
-    HTTP connection pool (`OpenFGAClient`'s `httpx.AsyncClient`) for as
-    long as it stays cached. This is an LRU cache bounded by
-    `max_cached_tenants` (default 1000): once full, resolving a new
-    tenant evicts the least-recently-used one, closing its `Authz`
-    (releasing its connection pool) in the background. Previously this
-    cache had no eviction at all, unconditionally unbounded by design —
-    combined with tenant auto-provisioning accepting any caller-supplied
-    `tenant_id` (see SEC2-3), that meant an attacker able to influence
-    `tenant_id` (e.g. via an unauthenticated `X-Tenant-ID` header) could
-    force unbounded process memory/socket growth. Pass
-    `max_cached_tenants=None` to opt back into the old unbounded
-    behavior — only appropriate for a genuinely small, fixed, trusted
-    tenant set. Call `aclose()` on process shutdown either way, to
-    release whatever is currently cached.
+    `for_tenant()` resolves a tenant to its OpenFGA store and caches one
+    `Authz` per tenant. Every tenant's client is a view over one shared
+    `OpenFGAConnection` (ARCH3-11): one connection pool, one set of
+    credentials, timeouts and retries for all tenants. Before, each
+    cached tenant held its own `httpx` pool, multi-tenant code couldn't
+    configure the connection at all, and evicting a tenant closed a pool
+    a concurrent request might still be using.
+
+    The cache is an LRU bounded by `max_cached_tenants` (default 1000);
+    see SEC2-3 for why it must be bounded. Pass `max_cached_tenants=None`
+    only for a small, fixed, trusted tenant set. Call `aclose()` on
+    process shutdown.
 
     Args:
-        cache, audit_logger, metrics, raise_on_denied:
-            Forwarded into every `AuthzEngine` this builds (previously
-            unconfigurable here — see ARCH2-3). `cache`, if given, may
-            safely be one instance shared across every tenant: each
-            tenant's `AuthzEngine` is constructed with
-            `cache_namespace=store_id`, so cached decisions can never leak
-            across tenants even when they share one Redis/in-memory
-            backend (see SEC2-4).
-
-        max_cached_tenants (Optional[int]):
-            Maximum number of tenants' `Authz` instances kept cached at
-            once; least-recently-used tenant is evicted (and its
-            `Authz.aclose()` scheduled) when a new tenant would exceed
-            it. `None` disables the bound entirely. See SEC2-3.
+        tenant_resolver: maps a tenant id to its store id.
+        connection: the shared `OpenFGAConnection`. Alternatively pass
+            `api_url` and this opens (and `aclose()` closes) its own
+            unauthenticated connection.
+        model_registry: per-tenant model pinning (ARCH3-13). When given,
+            each tenant's checks run against the model id the registry
+            holds for it (written by `ModelLifecycle` on provision, sync
+            and migration), instead of whatever model is newest in the
+            store. A migration then takes effect on a replica when its
+            pin refreshes, not halfway through a request. A tenant with
+            no registry entry uses its store's latest model.
+        pin_refresh_interval: seconds between re-reads of a cached
+            tenant's pin (default 60), so every replica picks up a
+            migration without a restart. `None` reads it only when the
+            tenant is first resolved; `evict()` forces a re-read.
+        model_id: **deprecated.** One model id for every tenant, but
+            OpenFGA model ids are per store, so any value is wrong for all
+            tenants but one. Use `model_registry`.
+        tenant_manager: provisions tenants the resolver doesn't know.
+        cache, audit_logger, metrics, raise_on_denied: forwarded into
+            every `AuthzEngine`. A shared `cache` is safe: each tenant's
+            engine uses `cache_namespace=store_id` (SEC2-4).
+        max_cached_tenants: LRU bound; `None` disables it.
     """
 
     def __init__(
         self,
         *,
-        api_url: str,
-        model_id: str | None,
         tenant_resolver,
+        api_url: str | None = None,
+        connection: OpenFGAConnection | None = None,
+        model_registry=None,
+        pin_refresh_interval: float | None = 60.0,
+        model_id: str | None = None,
         tenant_manager=None,
         cache=None,
         audit_logger=None,
@@ -592,8 +609,21 @@ class MultiTenantAuthz:
         raise_on_denied: bool = False,
         max_cached_tenants: int | None = 1000,
     ):
-        self.api_url = api_url
+        if connection is None and not api_url:
+            raise ConfigurationError("MultiTenantAuthz needs a connection or an api_url")
+        if model_id is not None:
+            warnings.warn(
+                "MultiTenantAuthz(model_id=...) applies one model id to every tenant, but "
+                "OpenFGA model ids are per store; use model_registry= for per-tenant pinning",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        self._owns_connection = connection is None
+        self.connection = connection or OpenFGAConnection(api_url)  # type: ignore[arg-type]
+        self.api_url = self.connection.api_url
         self.model_id = model_id
+        self.model_registry = model_registry
+        self.pin_refresh_interval = pin_refresh_interval
         self.tenant_resolver = tenant_resolver
         self.tenant_manager = tenant_manager
         self.cache = cache
@@ -603,64 +633,61 @@ class MultiTenantAuthz:
         self.max_cached_tenants = max_cached_tenants
 
         self._cache: OrderedDict[str, Authz] = OrderedDict()
+        #: When each cached tenant's model pin was last read.
+        self._pinned_at: dict[str, float] = {}
+        self._clock = time.monotonic
         self._eviction_tasks: set[asyncio.Task] = set()
         # Guards the whole check-then-act resolve/provision/construct
-        # sequence in `for_tenant()` (see ARCH2-9): without it, concurrent
-        # first-callers for the same uncached tenant could each resolve,
-        # provision, and construct their own `OpenFGAClient` — all but one
-        # silently discarded (and never closed) when they all write to
-        # `self._cache`. One lock for the whole cache (not per-tenant) is
-        # a deliberate simplicity/concurrency tradeoff: it briefly
-        # serializes concurrent *misses* for different tenants too, but
-        # avoids a second unbounded structure (one lock per distinct
-        # tenant_id ever seen) that would undermine SEC2-3's cache-size
-        # bound. Cache *hits* never touch this lock.
+        # sequence in `for_tenant()` (see ARCH2-9). One lock for the whole
+        # cache (not per tenant) keeps SEC2-3's size bound meaningful;
+        # cache hits never take it.
         self._resolution_lock = asyncio.Lock()
 
     async def aclose(self) -> None:
         """
-        Close every cached tenant's `Authz` (and its underlying
-        `OpenFGAClient`), then clear the cache. Call this from your host
-        app's shutdown hook (e.g. FastAPI's `lifespan`) — nothing else
-        releases these connection pools.
+        Flush and drop every cached tenant's `Authz`, then close the
+        connection if this instance opened it. Call from your host app's
+        shutdown hook (e.g. FastAPI's `lifespan`).
         """
         for authz in self._cache.values():
             await authz.aclose()
         self._cache.clear()
+        self._pinned_at.clear()
 
-        # Any in-flight LRU-eviction closes (see `for_tenant()`) — awaited
-        # here so shutdown doesn't race ahead of them.
+        # In-flight LRU evictions (see `for_tenant()`), awaited so shutdown
+        # doesn't race ahead of their audit flushes.
         if self._eviction_tasks:
             await asyncio.gather(*self._eviction_tasks, return_exceptions=True)
 
+        if self._owns_connection:
+            await self.connection.aclose()
+
     async def evict(self, tenant_id: str) -> bool:
         """
-        Drop `tenant_id`'s cached `Authz` (closing its connection pool)
-        so the next `for_tenant()` re-resolves it from scratch (REL3-4).
+        Drop `tenant_id`'s cached `Authz` so the next `for_tenant()`
+        re-resolves its store and model pin from scratch (REL3-4).
 
         Call after deprovisioning or re-provisioning a tenant: the cached
-        instance is bound to the tenant's *old* OpenFGA store id, and
-        before this existed nothing removed it — every request for a
-        deprovisioned-then-recreated tenant kept hitting the deleted store
-        (OpenFGA 404 → 503) until a restart or LRU eviction, independently
-        on every replica. Only affects this process's cache; other
-        replicas must evict too (the control plane does so per request
-        path that changes a tenant's store).
+        instance is bound to the tenant's old store id. Only affects this
+        process; other replicas must evict too.
 
         Returns:
             bool: whether an entry was cached.
         """
         async with self._resolution_lock:
             authz = self._cache.pop(tenant_id, None)
+            self._pinned_at.pop(tenant_id, None)
         if authz is None:
             return False
         await authz.aclose()
         return True
 
     async def for_tenant(self, tenant_id: str):
-        if tenant_id in self._cache:
+        authz = self._cache.get(tenant_id)
+        if authz is not None:
             self._cache.move_to_end(tenant_id)  # mark as most-recently-used
-            return self._cache[tenant_id]
+            await self._maybe_refresh_pin(tenant_id, authz)
+            return authz
 
         async with self._resolution_lock:
             # Re-check: another concurrent call may have finished
@@ -671,6 +698,34 @@ class MultiTenantAuthz:
                 return self._cache[tenant_id]
 
             return await self._resolve_and_cache_tenant(tenant_id)
+
+    async def _pinned_model_id(self, tenant_id: str) -> str | None:
+        if self.model_registry is not None:
+            pinned = await self.model_registry.get(tenant_id)
+            if pinned:
+                return pinned
+        return self.model_id
+
+    async def _maybe_refresh_pin(self, tenant_id: str, authz: "Authz") -> None:
+        if self.model_registry is None or self.pin_refresh_interval is None:
+            return
+        now = self._clock()
+        if now - self._pinned_at.get(tenant_id, now) < self.pin_refresh_interval:
+            return
+        # Stamped before the read, so concurrent hits don't all re-read.
+        self._pinned_at[tenant_id] = now
+        try:
+            pinned = await self._pinned_model_id(tenant_id)
+        except Exception:
+            # Keep serving on the current pin; a registry blip must not
+            # fail authorization checks.
+            logger.warning(
+                json.dumps({"event": "model_pin_refresh_failed", "tenant": tenant_id}),
+                exc_info=True,
+            )
+            return
+        # Always an `OpenFGAClient` view: this class built it.
+        cast(OpenFGAClient, authz._engine.fga_client).model_id = pinned
 
     async def _resolve_and_cache_tenant(self, tenant_id: str):
         try:
@@ -690,11 +745,7 @@ class MultiTenantAuthz:
             # Auto-provision tenant
             store_id = await self.tenant_manager.provision(tenant_id)
 
-        client = OpenFGAClient.for_tenant(
-            api_url=self.api_url,
-            store_id=store_id,
-            model_id=self.model_id,
-        )
+        client = self.connection.client(store_id, await self._pinned_model_id(tenant_id))
 
         engine = AuthzEngine(
             fga_client=client,
@@ -709,14 +760,16 @@ class MultiTenantAuthz:
         authz = Authz(engine)
 
         self._cache[tenant_id] = authz
+        self._pinned_at[tenant_id] = self._clock()
 
         if self.max_cached_tenants is not None:
             while len(self._cache) > self.max_cached_tenants:
-                _evicted_id, evicted_authz = self._cache.popitem(last=False)
-                # Fire-and-forget: closing an evicted tenant's connection
-                # pool shouldn't add latency to *this* request. Tracked in
-                # `_eviction_tasks` so `aclose()` can wait for these on
-                # shutdown instead of racing ahead of them.
+                evicted_id, evicted_authz = self._cache.popitem(last=False)
+                self._pinned_at.pop(evicted_id, None)
+                # The evicted client is a view, so closing it never touches
+                # the shared pool (ARCH3-11); `aclose()` here just flushes
+                # its audit writes, off this request's path. Tracked so
+                # `aclose()` can wait for it on shutdown.
                 task = asyncio.ensure_future(evicted_authz.aclose())
                 self._eviction_tasks.add(task)
                 task.add_done_callback(self._eviction_tasks.discard)

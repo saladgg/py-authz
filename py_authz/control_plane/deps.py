@@ -9,12 +9,6 @@ everywhere.
 
 from fastapi import Request
 
-from py_authz.control_plane.settings import ControlPlaneSettings
-
-
-def get_settings(request: Request) -> ControlPlaneSettings:
-    return request.app.state.settings
-
 
 def get_migration_concurrency(request: Request) -> int:
     """`CONTROL_PLANE_MIGRATION_CONCURRENCY` (REL3-11 — previously parsed
@@ -47,6 +41,16 @@ def get_tenant_manager(request: Request):
 
 def get_migration_manager(request: Request):
     return request.app.state.migration_manager
+
+
+def get_model_lifecycle(request: Request):
+    """The control plane's single model-sync path (ARCH3-12)."""
+    return request.app.state.model_lifecycle
+
+
+def get_fga_connection(request: Request):
+    """The shared product `OpenFGAConnection` (ARCH3-11)."""
+    return request.app.state.fga_connection
 
 
 def get_service_account_store(request: Request):

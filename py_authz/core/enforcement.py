@@ -189,6 +189,20 @@ class AuthzEngine:
         else:
             await self.cache.clear()
 
+    async def purge_cache(self) -> None:
+        """
+        Drop every cached decision in this engine's namespace (all of the
+        cache when it has none) — e.g. after a model change (ARCH3-12).
+        Clears the whole cache when the backend has no `delete_by_prefix`.
+        """
+        if not self.cache:
+            return
+        delete_by_prefix = getattr(self.cache, "delete_by_prefix", None)
+        if self.cache_namespace and delete_by_prefix is not None:
+            await delete_by_prefix(f"{self.cache_namespace}:")
+        else:
+            await self.cache.clear()
+
     async def enforce(
         self,
         request: AuthzRequest,

@@ -110,25 +110,46 @@ async def test_sync_model_requires_fga_client():
         await authz.sync_model()
 
 
+class _FakeLifecycle:
+    def __init__(self, changed):
+        self.changed = changed
+        self.clients = []
+
+    async def sync(self, client):
+        from py_authz.core.model_lifecycle import ModelSyncResult
+
+        self.clients.append(client)
+        return ModelSyncResult(model_id="new-model-id", changed=self.changed, previous=None)
+
+
 @pytest.mark.asyncio
-async def test_sync_model_delegates_to_model_sync(monkeypatch):
-    engine = AuthzEngine(fga_client=MockOpenFGAClient(), cache=None)
-    authz = Authz(engine)
-
-    class FakeSync:
-        def __init__(self, client):
-            self.client = client
-
-        async def sync(self):
-            return "new-model-id"
+async def test_sync_model_delegates_to_model_lifecycle(monkeypatch):
+    client = MockOpenFGAClient()
+    authz = Authz(AuthzEngine(fga_client=client, cache=None))
+    lifecycle = _FakeLifecycle(changed=True)
 
     import py_authz.api as api_module
 
-    monkeypatch.setattr(api_module, "ModelSync", FakeSync)
+    monkeypatch.setattr(api_module, "ModelLifecycle", lambda: lifecycle)
 
-    result = await authz.sync_model()
+    assert await authz.sync_model() == "new-model-id"
+    assert lifecycle.clients == [client]
 
-    assert result == "new-model-id"
+
+@pytest.mark.asyncio
+async def test_sync_model_purges_cached_decisions_only_on_change():
+    """ARCH3-12: decisions cached under the old model may be stale."""
+    from py_authz.cache.memory import InMemoryCache
+
+    cache = InMemoryCache()
+    authz = Authz(AuthzEngine(fga_client=MockOpenFGAClient(), cache=cache))
+
+    await cache.set("k", True)
+    await authz.sync_model(_FakeLifecycle(changed=False))
+    assert await cache.get("k") is True
+
+    await authz.sync_model(_FakeLifecycle(changed=True))
+    assert await cache.get("k") is None
 
 
 @pytest.mark.asyncio

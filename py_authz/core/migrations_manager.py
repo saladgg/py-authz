@@ -3,14 +3,12 @@ from dataclasses import dataclass, field
 
 import anyio
 
-from py_authz.clients.openfga import OpenFGAClient
-from py_authz.core.exceptions import TenantNotFoundError
+from py_authz.clients.openfga import OpenFGAConnection
+from py_authz.core.exceptions import ConfigurationError, TenantNotFoundError
 from py_authz.core.logging import logger
-from py_authz.core.model_diff import ModelDiffer
+from py_authz.core.model_lifecycle import ModelLifecycle
 from py_authz.core.model_registry import ModelRegistry
-from py_authz.core.model_sync import ModelSync
 from py_authz.core.tenant_store import TenantStore
-from py_authz.modeling.generator import generate_model
 
 
 @dataclass
@@ -46,13 +44,35 @@ class MigrationManager:
     def __init__(
         self,
         *,
-        api_url: str,
         tenant_store: TenantStore,
-        model_registry: ModelRegistry,
+        model_registry: ModelRegistry | None = None,
+        api_url: str | None = None,
+        connection: OpenFGAConnection | None = None,
+        model_lifecycle: ModelLifecycle | None = None,
     ):
-        self.api_url = api_url
+        """
+        Args:
+            connection / api_url: as `TenantManager`'s (ARCH3-11).
+            model_lifecycle: the sync implementation (ARCH3-12). Defaults
+                to `ModelLifecycle(model_registry=model_registry)`; when
+                you pass one, configure its registry there.
+            model_registry: where each tenant's active model id is
+                recorded — what `MultiTenantAuthz(model_registry=...)`
+                pins tenants to (ARCH3-13).
+        """
+        if connection is None and not api_url:
+            raise ConfigurationError("MigrationManager needs a connection or an api_url")
+        self._owns_connection = connection is None
+        self.connection = connection or OpenFGAConnection(api_url)  # type: ignore[arg-type]
+        self.api_url = self.connection.api_url
         self.tenant_store = tenant_store
-        self.model_registry = model_registry
+        self.model_lifecycle = model_lifecycle or ModelLifecycle(model_registry=model_registry)
+        self.model_registry = self.model_lifecycle.model_registry
+
+    async def aclose(self) -> None:
+        """Close the connection opened from `api_url`, if any."""
+        if self._owns_connection:
+            await self.connection.aclose()
 
     # -------------------------------------------------------------------
     # Public API
@@ -105,52 +125,24 @@ class MigrationManager:
             # categorized exit code instead of a raw traceback (ARCH2-5).
             raise TenantNotFoundError(f"Tenant not found: {tenant_id}")
 
-        client = OpenFGAClient.for_tenant(api_url=self.api_url, store_id=store_id)
+        client = self.connection.client(store_id)
 
-        try:
-            syncer = ModelSync(client)
+        # The lifecycle diffs against OpenFGA in real time, validates, and
+        # records the active model in the registry (ARCH3-12). The registry
+        # is a write target only, never read back to decide whether
+        # anything changed (see ARCH2-17).
+        result = await self.model_lifecycle.sync(client, tenant_id=tenant_id)
 
-            # Sync (will diff automatically)
-            new_model_id = await syncer.sync()
-
-            # Whether anything actually changed is read from `syncer`'s
-            # own real-time comparison against OpenFGA — not from a
-            # separately-tracked "current model" read out of
-            # `self.model_registry` beforehand. The latter used to be a
-            # second, independent source of truth for the same fact: any
-            # other code path that syncs a tenant's model (`Authz.
-            # sync_model()`, `py-authz sync`) never updates
-            # `model_registry`, so it could silently drift and report a
-            # false "migration_success"/overwrite a value that hadn't
-            # actually gone stale (see ARCH2-17). `model_registry` is now
-            # purely a write-target here, never read back for this
-            # decision.
-            if not syncer.last_sync_changed:
-                logger.info(
-                    json.dumps(
-                        {
-                            "event": "migration_noop",
-                            "tenant": tenant_id,
-                            "model_id": new_model_id,
-                        }
-                    )
-                )
-                return new_model_id
-
-            await self.model_registry.set(tenant_id, new_model_id)
-
-            logger.info(
-                json.dumps(
-                    {
-                        "event": "migration_success",
-                        "tenant": tenant_id,
-                        "model_id": new_model_id,
-                    }
-                )
+        logger.info(
+            json.dumps(
+                {
+                    "event": "migration_success" if result.changed else "migration_noop",
+                    "tenant": tenant_id,
+                    "model_id": result.model_id,
+                }
             )
-            return new_model_id
-        finally:
-            await client.aclose()
+        )
+        return result.model_id
 
     async def dry_run_tenant(self, tenant_id: str) -> bool:
         """
@@ -165,13 +157,8 @@ class MigrationManager:
         if not store_id:
             raise TenantNotFoundError(f"Tenant not found: {tenant_id}")
 
-        client = OpenFGAClient.for_tenant(api_url=self.api_url, store_id=store_id)
-        try:
-            new_model = generate_model()
-            current_model = await client.get_latest_model()
-            return not (current_model and ModelDiffer.is_equal(new_model, current_model))
-        finally:
-            await client.aclose()
+        plan = await self.model_lifecycle.plan(self.connection.client(store_id))
+        return plan.would_change
 
     async def dry_run_batch(
         self, tenant_ids: list[str], *, concurrency: int = 10

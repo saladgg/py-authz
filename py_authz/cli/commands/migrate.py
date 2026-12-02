@@ -2,6 +2,8 @@ import json
 import sys
 
 from py_authz.cli.config import get_env
+from py_authz.clients.openfga import OpenFGAConnection
+from py_authz.clients.openfga_auth import OpenFGACredentials
 from py_authz.core.exceptions import ConfigurationError, ExternalServiceError
 from py_authz.core.migrations_manager import MigrationManager
 from py_authz.core.model_registry import InMemoryModelRegistry, ModelRegistry
@@ -114,16 +116,19 @@ async def migrate_command(
         if needs_confirmation and not _confirm_all_tenants(len(ids), json_output=json_output):
             return
 
-        manager = MigrationManager(
-            api_url=api_url,
-            tenant_store=tenant_store,
-            model_registry=model_registry,
-        )
-
-        if dry_run:
-            await _run_dry_run(manager, ids, json_output=json_output)
-        else:
-            await _run_migration(manager, ids, json_output=json_output)
+        # FGA_API_TOKEN / FGA_CLIENT_* authenticate to OpenFGA (SEC3-5).
+        async with OpenFGAConnection(
+            api_url, auth=OpenFGACredentials.from_env("FGA_").build_auth()
+        ) as connection:
+            manager = MigrationManager(
+                connection=connection,
+                tenant_store=tenant_store,
+                model_registry=model_registry,
+            )
+            if dry_run:
+                await _run_dry_run(manager, ids, json_output=json_output)
+            else:
+                await _run_migration(manager, ids, json_output=json_output)
     finally:
         await _close_backends(tenant_store, model_registry)
 

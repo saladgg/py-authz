@@ -57,12 +57,45 @@ class FakeModelSync:
         return "model-id"
 
 
+class FakeConnection:
+    """Stands in for `OpenFGAConnection`: `client()` builds a fresh
+    `client_cls` per call, the way `with_store()` hands out views."""
+
+    client_cls: type = FakeOpenFGAClient
+    instances: list["FakeConnection"] = []
+
+    def __init__(self, api_url, **kwargs):
+        self.api_url = api_url
+        self.closed = False
+        FakeConnection.instances.append(self)
+
+    def client(self, store_id=None, model_id=None):
+        return self.client_cls(api_url=self.api_url, store_id=store_id, model_id=model_id)
+
+    async def aclose(self):
+        self.closed = True
+
+
+class FakeLifecycle:
+    """Stands in for `ModelLifecycle`, one `FakeModelSync` per sync."""
+
+    def __init__(self, model_registry=None):
+        self.model_registry = model_registry
+        self.tenant_ids: list[str | None] = []
+
+    async def sync(self, client, *, tenant_id=None, force=False):
+        self.tenant_ids.append(tenant_id)
+        return await FakeModelSync(client).sync(force=force)
+
+
 @pytest.fixture(autouse=True)
 def patch_client_and_sync(monkeypatch):
     FakeOpenFGAClient.instances = []
     FakeModelSync.instances = []
-    monkeypatch.setattr(tm_module, "OpenFGAClient", FakeOpenFGAClient)
-    monkeypatch.setattr(tm_module, "ModelSync", FakeModelSync)
+    FakeConnection.instances = []
+    monkeypatch.setattr(FakeConnection, "client_cls", FakeOpenFGAClient)
+    monkeypatch.setattr(tm_module, "OpenFGAConnection", FakeConnection)
+    monkeypatch.setattr(tm_module, "ModelLifecycle", FakeLifecycle)
 
 
 # -------------------------------------------------------------------
@@ -99,14 +132,17 @@ async def test_provision_creates_store_syncs_model_and_persists():
     assert result == "store-for-t1"
     assert await store.get("t1") == "store-for-t1"
 
-    client = FakeOpenFGAClient.instances[0]
-    assert client.create_store_calls == ["t1"]
+    creator, client = FakeOpenFGAClient.instances
+    assert creator.create_store_calls == ["t1"]
+    assert creator.store_id is None
     assert client.store_id == "store-for-t1"
-    assert client.aclose_called is True
+    # Views over the shared connection: nothing per-call to close (ARCH3-11).
+    assert client.aclose_called is False
 
     syncer = FakeModelSync.instances[0]
     assert syncer.fga_client is client
     assert syncer.sync_calls == [True]
+    assert mgr.model_lifecycle.tenant_ids == ["t1"]
 
 
 # -------------------------------------------------------------------
@@ -115,7 +151,7 @@ async def test_provision_creates_store_syncs_model_and_persists():
 
 
 @pytest.mark.asyncio
-async def test_provision_closes_client_when_sync_raises(monkeypatch):
+async def test_provision_cleans_up_store_when_sync_raises(monkeypatch):
     store = InMemoryTenantStore()
     mgr = TenantManager(api_url="http://fake", tenant_store=store)
 
@@ -130,8 +166,7 @@ async def test_provision_closes_client_when_sync_raises(monkeypatch):
     with pytest.raises(RuntimeError, match="sync failed"):
         await mgr.provision("t1")
 
-    client = FakeOpenFGAClient.instances[0]
-    assert client.aclose_called is True
+    client = FakeOpenFGAClient.instances[1]
     assert await store.get("t1") is None  # mapping not persisted on failure
     # Regression coverage for ARCH2-8: `create_store()` succeeded before
     # `sync()` failed, so the orphaned store must be cleaned up.
@@ -167,7 +202,7 @@ async def test_provision_cleanup_failure_does_not_mask_original_exception(monkey
 
 
 @pytest.mark.asyncio
-async def test_provision_propagates_and_closes_client_when_create_store_raises(monkeypatch):
+async def test_provision_propagates_when_create_store_raises(monkeypatch):
     """
     Regression test for REL-5: `create_store()` failing — *before*
     `store_id` is ever assigned — must propagate its own exception
@@ -187,7 +222,6 @@ async def test_provision_propagates_and_closes_client_when_create_store_raises(m
         await mgr.provision("t1")
 
     client = FakeOpenFGAClient.instances[0]
-    assert client.aclose_called is True
     assert await store.get("t1") is None
     # store_id was never assigned (create_store itself failed) — nothing
     # to clean up.
@@ -336,7 +370,6 @@ async def test_deprovision_deletes_store_and_mapping():
     assert await store.get("t1") is None
     client = FakeOpenFGAClient.instances[0]
     assert client.delete_store_calls == ["store-1"]
-    assert client.aclose_called is True
 
 
 @pytest.mark.asyncio
@@ -420,7 +453,7 @@ async def test_concurrent_provisioning_without_a_lock_orphans_a_store(monkeypatc
     import asyncio
 
     SlowCreateClient.created = 0
-    monkeypatch.setattr(tm_module, "OpenFGAClient", SlowCreateClient)
+    monkeypatch.setattr(FakeConnection, "client_cls", SlowCreateClient)
     manager = TenantManager(api_url="http://fake", tenant_store=InMemoryTenantStore())
 
     results = await asyncio.gather(manager.provision("acme"), manager.provision("acme"))
@@ -438,7 +471,7 @@ async def test_in_process_lock_manager_makes_concurrent_provisioning_create_one_
     from py_authz.core.locks import InProcessLockManager
 
     SlowCreateClient.created = 0
-    monkeypatch.setattr(tm_module, "OpenFGAClient", SlowCreateClient)
+    monkeypatch.setattr(FakeConnection, "client_cls", SlowCreateClient)
     lock_manager = InProcessLockManager()
     manager = TenantManager(
         api_url="http://fake", tenant_store=InMemoryTenantStore(), lock_manager=lock_manager
@@ -449,3 +482,46 @@ async def test_in_process_lock_manager_makes_concurrent_provisioning_create_one_
     assert SlowCreateClient.created == 1
     assert len(set(results)) == 1
     assert lock_manager._locks == {}  # released locks don't accumulate
+
+
+# -------------------------------------------------------------------
+# Connection ownership (ARCH3-11) and the lifecycle registry (ARCH3-12)
+# -------------------------------------------------------------------
+
+
+def test_requires_a_connection_or_an_api_url():
+    from py_authz.core.exceptions import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="connection or an api_url"):
+        TenantManager(tenant_store=InMemoryTenantStore())
+
+
+@pytest.mark.asyncio
+async def test_aclose_closes_only_a_connection_it_opened():
+    own = TenantManager(api_url="http://fake", tenant_store=InMemoryTenantStore())
+    await own.aclose()
+    assert own.connection.closed is True
+
+    shared = FakeConnection("http://shared")
+    borrowed = TenantManager(connection=shared, tenant_store=InMemoryTenantStore())
+    await borrowed.provision("t1")
+    await borrowed.aclose()
+    assert shared.closed is False
+    assert FakeOpenFGAClient.instances[-1].api_url == "http://shared"
+
+
+@pytest.mark.asyncio
+async def test_deprovision_defaults_to_the_lifecycle_registry():
+    store = InMemoryTenantStore()
+    await store.set("t1", "store-1")
+    registry = FakeModelRegistry()
+    await registry.set("t1", "model-1")
+    mgr = TenantManager(
+        api_url="http://fake",
+        tenant_store=store,
+        model_lifecycle=FakeLifecycle(model_registry=registry),
+    )
+
+    await mgr.deprovision("t1")
+
+    assert registry.delete_calls == ["t1"]

@@ -75,15 +75,17 @@ def patched(monkeypatch, events):
 
     monkeypatch.setattr(app_module, "pending_migrations", fake_pending_migrations)
 
-    class FakeModelSync:
-        def __init__(self, client, *, model_factory):
-            self.model = model_factory()
+    class FakeModelLifecycle:
+        def __init__(self, *, model_factory=None, model_registry=None, **kwargs):
+            self.model = model_factory() if model_factory else None
+            self.model_registry = model_registry
+            self.kwargs = kwargs
 
-        async def sync(self):
+        async def sync(self, client):
             events.append("rbac_sync")
-            return "rbac-model-1"
+            client.model_id = "rbac-model-1"
 
-    monkeypatch.setattr(app_module, "ModelSync", FakeModelSync)
+    monkeypatch.setattr(app_module, "ModelLifecycle", FakeModelLifecycle)
 
     class FakeRedis:
         async def aclose(self):
@@ -168,14 +170,14 @@ def test_lifespan_without_redis_uses_in_process_fallbacks(patched, events, caplo
 
 
 def test_startup_failure_still_closes_what_was_opened(patched, events, monkeypatch):
-    class FailingSync:
-        def __init__(self, client, *, model_factory):
-            pass
+    class FailingLifecycle:
+        def __init__(self, *, model_factory=None, model_registry=None, **kwargs):
+            self.model_registry = model_registry
 
-        async def sync(self):
+        async def sync(self, client):
             raise RuntimeError("rbac model rejected")
 
-    monkeypatch.setattr(app_module, "ModelSync", FailingSync)
+    monkeypatch.setattr(app_module, "ModelLifecycle", FailingLifecycle)
     app = app_module.create_app(_settings())
 
     with pytest.raises(RuntimeError, match="rbac model rejected"), TestClient(app):
@@ -245,3 +247,71 @@ def test_clean_boot_logs_no_schema_or_interrupted_job_warnings(
 
     assert "pending migration" not in caplog.text
     assert "interrupted control-plane job" not in caplog.text
+
+
+# ----------------------------------------------------------------------
+# SEC3-5 / ARCH3-11: OpenFGA connections and credentials
+# ----------------------------------------------------------------------
+
+
+def test_one_shared_product_connection_backs_every_manager(patched, events):
+    app = app_module.create_app(_settings(allow_shared_unauthenticated_fga=True))
+
+    with TestClient(app):
+        state = app.state
+        connection = state.fga_connection
+        assert state.tenant_manager.connection is connection
+        assert state.migration_manager.connection is connection
+        assert state.multi_tenant_authz.connection is connection
+        assert state.tenant_manager.model_lifecycle is state.model_lifecycle
+        assert state.migration_manager.model_lifecycle is state.model_lifecycle
+        # Same URL, same (no) credentials: the RBAC store reuses it too.
+        assert state.rbac_fga_client._client is connection.client()._client
+
+
+def test_shared_unauthenticated_rbac_store_logs_a_security_warning(patched, events, caplog):
+    app = app_module.create_app(_settings())
+
+    with TestClient(app):
+        pass
+
+    assert any("SECURITY" in r.getMessage() for r in caplog.records)
+
+
+def test_shared_unauthenticated_warning_can_be_silenced(patched, events, caplog):
+    app = app_module.create_app(_settings(allow_shared_unauthenticated_fga=True))
+
+    with TestClient(app):
+        pass
+
+    assert not any("SECURITY" in r.getMessage() for r in caplog.records)
+
+
+def test_authenticated_product_connection_suppresses_the_warning(patched, events, caplog):
+    from py_authz.clients.openfga_auth import OpenFGACredentials
+
+    settings = _settings(fga_credentials=OpenFGACredentials(api_token="k"))  # noqa: S106
+    app = app_module.create_app(settings)
+
+    with TestClient(app):
+        assert app.state.fga_connection.authenticated is True
+        # Shares the server and (by default) the credentials.
+        assert app.state.rbac_fga_client.authenticated is True
+
+    assert not any("SECURITY" in r.getMessage() for r in caplog.records)
+
+
+def test_rbac_store_with_its_own_credentials_gets_its_own_connection(patched, events):
+    from py_authz.clients.openfga_auth import OpenFGACredentials
+
+    settings = _settings(
+        allow_shared_unauthenticated_fga=True,
+        rbac_fga_credentials=OpenFGACredentials(api_token="rbac-key"),  # noqa: S106
+    )
+    app = app_module.create_app(settings)
+
+    with TestClient(app):
+        state = app.state
+        assert state.fga_connection.authenticated is False
+        assert state.rbac_fga_client.authenticated is True
+        assert state.rbac_fga_client._client is not state.fga_connection.client()._client
