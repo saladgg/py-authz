@@ -88,3 +88,38 @@ async def test_log_preserves_none_reason_data(postgres_dsn, postgres_schema):
         await conn.close()
 
     assert row["reason_data"] is None
+
+
+@pytest.mark.asyncio
+async def test_purge_deletes_only_old_rows_in_batches(postgres_dsn, postgres_schema):
+    """DX3-22: the batched DELETE against the real table and index."""
+    from py_authz.audit.postgres import PostgresAuditQuery
+
+    old = datetime(2020, 1, 1, tzinfo=UTC)
+    new = datetime(2030, 1, 1, tzinfo=UTC)
+    events = [
+        AuditEvent(
+            timestamp=ts,
+            tenant_id=tenant,
+            user_id="user:p",
+            action="view",
+            resource=f"doc:{i}",
+            allowed=True,
+            request_id=f"purge-{i}",
+        )
+        for i, (ts, tenant) in enumerate(
+            [(old, "purge-a")] * 5 + [(old, "purge-b")] * 2 + [(new, "purge-a")]
+        )
+    ]
+    async with PostgresAuditLogger(dsn=postgres_dsn) as logger:
+        await logger.log_many(events)
+
+    cutoff = datetime(2021, 1, 1, tzinfo=UTC)
+    async with PostgresAuditQuery(postgres_dsn) as query:
+        assert await query.count_before(cutoff, tenant_id="purge-a") == 5
+        assert await query.purge(cutoff, tenant_id="purge-a", batch_size=2) == 5
+        assert await query.count_before(cutoff, tenant_id="purge-a") == 0
+        # Other tenants' old rows and this tenant's new row survive.
+        assert await query.count_before(cutoff, tenant_id="purge-b") == 2
+        assert len(await query.query(tenant_id="purge-a", user_id="user:p")) == 1
+        await query.purge(cutoff, tenant_id="purge-b")

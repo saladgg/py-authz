@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 import json
@@ -309,3 +310,68 @@ class PostgresAuditQuery:
                 record["reason_data"] = json.loads(record["reason_data"])
             results.append(record)
         return results
+
+    # ------------------------------------------------------------------
+    # Retention (DX3-22)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _purge_filter(before: datetime, tenant_id: str | None) -> tuple[str, list]:
+        params: list = [before]
+        where = '"timestamp" < $1'
+        if tenant_id is not None:
+            params.append(tenant_id)
+            where += " AND tenant_id = $2"
+        return where, params
+
+    async def count_before(self, before: datetime, *, tenant_id: str | None = None) -> int:
+        """How many rows `purge(before, tenant_id=...)` would delete."""
+        where, params = self._purge_filter(before, tenant_id)
+        pool = self._require_pool()
+        async with pool.acquire(timeout=self.command_timeout) as conn:
+            # Only a fixed clause and `$N` placeholders are interpolated.
+            sql = f"SELECT count(*) FROM audit_logs WHERE {where}"  # noqa: S608
+            return int(await conn.fetchval(sql, *params, timeout=None))
+
+    async def purge(
+        self,
+        before: datetime,
+        *,
+        tenant_id: str | None = None,
+        batch_size: int = 10_000,
+        max_batches: int | None = None,
+        pause: float = 0.0,
+        statement_timeout: float | None = 60.0,
+    ) -> int:
+        """
+        Delete audit rows older than `before`, oldest first, in batches.
+
+        Each batch is one short statement (its own transaction), so locks
+        stay brief and an interrupted purge keeps what it already deleted.
+        Stops at the first short batch, or after `max_batches`. `pause`
+        sleeps between batches (to let replicas catch up). Returns the
+        number of rows deleted.
+        """
+        if batch_size < 1:
+            raise ConfigurationError("batch_size must be at least 1")
+        where, params = self._purge_filter(before, tenant_id)
+        limit_ref = f"${len(params) + 1}"
+        # Only a fixed clause and `$N` placeholders are interpolated.
+        sql = (
+            "DELETE FROM audit_logs WHERE id IN ("  # noqa: S608
+            f'SELECT id FROM audit_logs WHERE {where} ORDER BY "timestamp" LIMIT {limit_ref})'
+        )
+        pool = self._require_pool()
+        deleted = 0
+        batches = 0
+        while max_batches is None or batches < max_batches:
+            async with pool.acquire(timeout=self.command_timeout) as conn:
+                status = await conn.execute(sql, *params, batch_size, timeout=statement_timeout)
+            count = int(status.rsplit(" ", 1)[-1])  # "DELETE <n>"
+            deleted += count
+            batches += 1
+            if count < batch_size:
+                break
+            if pause:
+                await asyncio.sleep(pause)
+        return deleted

@@ -10,6 +10,11 @@
 -- adopter who does need one, once the table has grown large enough that
 -- it matters.
 --
+-- Option 1 is built in now (DX3-22): `py-authz audit purge --older-than
+-- 90d` (or `PostgresAuditQuery.purge()`) runs exactly the batched delete
+-- below, using 0008's `idx_audit_logs_timestamp`. Schedule that instead
+-- of copying the SQL. Option 2 (partitioning) remains a manual recipe.
+--
 -- Two options, roughly in order of effort:
 --
 -- 1. Periodic delete (simplest — works on the table as shipped).

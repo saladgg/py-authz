@@ -7,6 +7,7 @@ from importlib.metadata import PackageNotFoundError, version
 
 import anyio
 
+from py_authz.cli.commands.audit import audit_purge_command
 from py_authz.cli.commands.db import db_migrate_command, db_status_command
 from py_authz.cli.commands.generate import generate_command
 from py_authz.cli.commands.migrate import migrate_command
@@ -67,7 +68,7 @@ Environment variables (used as fallbacks — see "Config precedence" below):
   FGA_MODEL_ID        OpenFGA authorization model ID    (sync)
   TENANT_STORE_BACKEND  postgres | redis | memory        (migrate --backend)
   TENANT_STORE_CONN   Postgres DSN / Redis URL          (migrate --backend postgres|redis)
-  POSTGRES_DSN        Postgres DSN                      (db migrate, db status)
+  POSTGRES_DSN        Postgres DSN                      (db migrate, db status, audit purge)
 """
 
 _EPILOG = f"""\
@@ -87,6 +88,10 @@ Examples:
 
   # Apply pending database migrations (a deploy step; see docs/upgrading.md)
   py-authz db migrate --dsn $POSTGRES_DSN
+
+  # Delete audit rows older than 90 days, in batches (preview first)
+  py-authz audit purge --older-than 90d --dry-run
+  py-authz audit purge --older-than 90d --yes
 
 {_ENV_VARS}
 Config precedence: an explicit CLI flag always wins over its matching env
@@ -319,6 +324,40 @@ def main():
         help="Exit 1 if any migration is pending (for CI and deploy gates)",
     )
 
+    # -------------------------------------------------
+    # audit
+    # -------------------------------------------------
+
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Audit-log maintenance (retention)",
+        description="Audit-log maintenance for the Postgres `audit_logs` table.",
+        epilog="Examples:\n  py-authz audit purge --older-than 90d --dry-run\n"
+        "  py-authz audit purge --before 2026-01-01 --tenant acme --yes\n\n" + _ENV_VARS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    audit_sub = audit_parser.add_subparsers(dest="audit_command", required=True)
+    purge = audit_sub.add_parser(
+        "purge",
+        help="Delete audit rows older than a cutoff, oldest first, in short batches",
+    )
+    cutoff = purge.add_mutually_exclusive_group(required=True)
+    cutoff.add_argument("--older-than", help="Relative cutoff: 30m, 12h, 90d, 4w")
+    cutoff.add_argument("--before", help="Absolute cutoff: an ISO date/time (naive means UTC)")
+    purge.add_argument("--tenant", dest="tenant_id", help="Only this tenant's rows")
+    purge.add_argument(
+        "--batch-size", type=int, default=10_000, help="Rows per DELETE (default: 10000)"
+    )
+    purge.add_argument(
+        "--max-batches", type=int, default=None, help="Stop after N batches (a time budget)"
+    )
+    purge.add_argument("--dry-run", action="store_true", help="Count matching rows only")
+    purge.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
+    purge.add_argument("--dsn", required=False, help="Postgres DSN (env: POSTGRES_DSN)")
+    purge.add_argument(
+        "--json", action="store_true", dest="json_output", help="Print a JSON summary"
+    )
+
     args = parser.parse_args()
 
     # `TenantManager`/`MigrationManager` (used by `migrate`) emit progress
@@ -405,6 +444,22 @@ def main():
                 )
                 if code:
                     raise SystemExit(code)
+
+        elif args.command == "audit":
+            anyio.run(
+                functools.partial(
+                    audit_purge_command,
+                    dsn=args.dsn,
+                    older_than=args.older_than,
+                    before=args.before,
+                    tenant_id=args.tenant_id,
+                    batch_size=args.batch_size,
+                    max_batches=args.max_batches,
+                    dry_run=args.dry_run,
+                    yes=args.yes,
+                    json_output=args.json_output,
+                )
+            )
 
         else:
             parser.print_help()

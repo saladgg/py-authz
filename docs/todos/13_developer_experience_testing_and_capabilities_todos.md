@@ -148,4 +148,17 @@ IDs match that file.
   ReadChanges.**
 - [ ] **DX3-20 — Optional OpenTelemetry tracing extra.**
 - [ ] **DX3-21 — DSL output, `py-authz test`/`check`/`diff`.**
-- [ ] **DX3-22 — `py-authz audit purge`.**
+- [x] **DX3-22 — `py-authz audit purge`.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-22-audit-purge.md`](../design/dx3-22-audit-purge.md):
+  - `PostgresAuditQuery.purge()` deletes oldest-first in batches of
+    `DELETE ... WHERE id IN (SELECT ... LIMIT n)`, one short transaction
+    each. It supports `max_batches` and `pause`. `count_before()` backs
+    dry runs.
+  - CLI: `py-authz audit purge --older-than 90d | --before DATE
+    [--tenant] [--batch-size] [--max-batches] [--dry-run] [--yes]`.
+    Like `migrate --all-tenants`, it asks for confirmation on a TTY and
+    requires `--yes` without one.
+  - The partitioning recipe stays in
+    `audit_logs_retention.example.sql`.
+  - Covered by unit tests and a live test against real Postgres.

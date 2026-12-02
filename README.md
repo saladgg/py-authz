@@ -473,12 +473,17 @@ py-authz migrate --backend postgres --tenant acme-corp --api-url http://localhos
 # `db status --check` exits 1 while any are pending
 py-authz db migrate --dsn $POSTGRES_DSN
 py-authz db status --dsn $POSTGRES_DSN --check
+
+# Audit retention: delete rows older than 90 days in short batches
+# (count first; a real purge asks to confirm, or needs --yes in CI/cron)
+py-authz audit purge --older-than 90d --dry-run
+py-authz audit purge --older-than 90d --yes
 ```
 
 Every command accepts its config either as a CLI flag or via an environment
 variable (a flag always wins) — `--store-id`/`FGA_STORE_ID`,
 `--api-url`/`FGA_API_URL`, `--model-id`/`FGA_MODEL_ID`, `migrate
---conn`/`TENANT_STORE_CONN`, and `db --dsn`/`POSTGRES_DSN`. See `py-authz <command> --help` for the exact
+--conn`/`TENANT_STORE_CONN`, and `db`/`audit --dsn`/`POSTGRES_DSN`. See `py-authz <command> --help` for the exact
 list per command.
 
 ---
