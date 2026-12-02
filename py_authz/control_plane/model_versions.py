@@ -40,6 +40,7 @@ class ModelVersionStore:
         self,
         dsn: str,
         *,
+        pool: "asyncpg.Pool | None" = None,
         pool_min_size: int = 5,
         pool_max_size: int = 5,
         command_timeout: float | None = 5.0,
@@ -48,7 +49,10 @@ class ModelVersionStore:
         self.pool_min_size = pool_min_size
         self.pool_max_size = pool_max_size
         self.command_timeout = command_timeout
-        self._pool: asyncpg.Pool | None = None
+        # REL3-14: a `pool` passed in is shared (the control plane opens
+        # one per replica for every store) and `close()` leaves it open.
+        self._pool: asyncpg.Pool | None = pool
+        self._owns_pool = pool is None
 
     async def connect(self) -> None:
         if self._pool is not None:
@@ -61,7 +65,7 @@ class ModelVersionStore:
         )
 
     async def close(self) -> None:
-        if self._pool is not None:
+        if self._pool is not None and self._owns_pool:
             await self._pool.close()
             self._pool = None
 

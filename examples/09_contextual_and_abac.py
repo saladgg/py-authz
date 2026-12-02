@@ -11,9 +11,12 @@ Two per-request hooks let you go beyond pure RBAC without writing tuples:
     - `context` — a dict forwarded to OpenFGA condition expressions. This
       is the ABAC bridge: time-bounded grants, IP allowlists, "only during
       business hours". Requires conditions declared in your authorization
-      model — the bare RBAC model in `examples/models.py` doesn't use
-      them, so this example only shows the wiring; see the OpenFGA docs
-      on conditions to make it bite.
+      model. The bare RBAC model in `examples/models.py` doesn't use
+      them, so this example only shows the wiring. To make it bite,
+      declare a `py_authz.modeling.Condition`, allow it on a relation
+      with `subjects=[..., cond.on("user")]` and grant with
+      `authz.grant(..., condition=cond.ref(...))`. See "Conditions
+      (ABAC)" in the README.
 
 Both bypass the cache: per-request inputs make decisions non-deterministic
 from the (user, relation, object) key alone.

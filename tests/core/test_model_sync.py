@@ -56,7 +56,8 @@ async def test_model_sync_reuses_existing_model_when_unchanged():
     model_id = await sync.sync()
 
     assert model_id == "existing-model-id"
-    assert client.model_id is None  # never overwritten — no upload happened
+    # No upload happened; the client now targets the reused model.
+    assert client.model_id == "existing-model-id"
     assert client.post_calls == []
 
 

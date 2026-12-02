@@ -360,3 +360,13 @@ async def test_tenant_store_ping_propagates_database_errors(patched_asyncpg):
 
     with pytest.raises(ConnectionError, match="postgres is down"):
         await store.ping()
+
+
+@pytest.mark.asyncio
+async def test_tenant_store_count_tenants(patched_asyncpg):
+    """DX3-14: the total behind `GET /tenants`."""
+    store = PostgresTenantStore(dsn="postgresql://fake")
+    await store.connect()
+
+    assert await store.count_tenants() == 1  # the fake's fetchval
+    assert "count(*) FROM tenants" in patched_asyncpg.fetches[-1][0]

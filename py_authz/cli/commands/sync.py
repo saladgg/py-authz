@@ -1,9 +1,9 @@
 import json
 
 from py_authz.cli.config import get_env
-from py_authz.clients.openfga import OpenFGAClient
-from py_authz.core.model_sync import ModelSync
-from py_authz.validation.default import DefaultModelValidator
+from py_authz.clients.openfga import OpenFGAConnection
+from py_authz.clients.openfga_auth import OpenFGACredentials
+from py_authz.core.model_lifecycle import ModelLifecycle
 
 
 async def sync_command(
@@ -19,16 +19,13 @@ async def sync_command(
     api_url = api_url or get_env("FGA_API_URL", required=True)
     model_id = model_id or get_env("FGA_MODEL_ID", default=None)
 
-    client = OpenFGAClient(
-        api_url=api_url,
-        store_id=store_id,
-        model_id=model_id,
-    )
-
-    validator = DefaultModelValidator()
-
-    syncer = ModelSync(client, validator=validator)
-    new_model_id = await syncer.sync(force=force)
+    # FGA_API_TOKEN / FGA_CLIENT_* authenticate to OpenFGA (SEC3-5); the
+    # sync itself is the shared, validating `ModelLifecycle` (ARCH3-12).
+    async with OpenFGAConnection(
+        api_url, auth=OpenFGACredentials.from_env("FGA_").build_auth()
+    ) as connection:
+        result = await ModelLifecycle().sync(connection.client(store_id, model_id), force=force)
+    new_model_id = result.model_id
 
     if json_output:
         # Opt-in machine-readable output for CI pipelines (see DX2-15) —

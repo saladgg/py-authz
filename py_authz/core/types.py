@@ -1,5 +1,23 @@
 from dataclasses import dataclass, field
-from typing import Any
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from py_authz.modeling.conditions import ConditionRef
+
+
+class Consistency(StrEnum):
+    """
+    OpenFGA's per-query consistency preference (DX3-19).
+
+    `MINIMIZE_LATENCY` lets the server answer from its check cache.
+    `HIGHER_CONSISTENCY` skips it, so a tuple written a moment ago is
+    seen (read-after-write). On a request, `HIGHER_CONSISTENCY` also
+    skips py-authz's own decision cache.
+    """
+
+    MINIMIZE_LATENCY = "MINIMIZE_LATENCY"
+    HIGHER_CONSISTENCY = "HIGHER_CONSISTENCY"
 
 
 @dataclass(frozen=True)
@@ -77,9 +95,18 @@ class ContextualTuple:
     user: str
     relation: str
     object: str
+    #: Makes this a conditional tuple (DX3-17), e.g. `non_expired.ref(...)`.
+    condition: "ConditionRef | None" = None
 
-    def to_fga(self) -> dict[str, str]:
-        return {"user": self.user, "relation": self.relation, "object": self.object}
+    def to_fga(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "user": self.user,
+            "relation": self.relation,
+            "object": self.object,
+        }
+        if self.condition is not None:
+            payload["condition"] = self.condition.to_fga()
+        return payload
 
 
 @dataclass(frozen=True)
@@ -109,6 +136,11 @@ class AuthzRequest:
             Tuples that participate in this request's evaluation but are
             not persisted. Stored as a tuple so AuthzRequest stays hashable.
 
+        consistency (Optional[Consistency]):
+            OpenFGA consistency preference (DX3-19). `HIGHER_CONSISTENCY`
+            also skips the decision-cache read (read-after-write); the
+            fresh result is still cached.
+
     Notes:
         - This structure aligns closely with OpenFGA's tuple model.
         - Requests that carry context or contextual_tuples bypass the cache,
@@ -120,6 +152,7 @@ class AuthzRequest:
     resource: Resource
     context: dict[str, Any] | None = field(default=None)
     contextual_tuples: tuple[ContextualTuple, ...] | None = field(default=None)
+    consistency: Consistency | None = field(default=None)
 
     def cache_key(self) -> str:
         """
@@ -169,6 +202,11 @@ class AuthzRequest:
         such requests must skip the cache.
         """
         return not self.context and not self.contextual_tuples
+
+    def reads_cache(self) -> bool:
+        """Whether a cached decision may answer this request: cacheable,
+        and not asking for `HIGHER_CONSISTENCY` (DX3-19)."""
+        return self.is_cacheable() and self.consistency is not Consistency.HIGHER_CONSISTENCY
 
 
 @dataclass

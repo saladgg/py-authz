@@ -12,8 +12,9 @@ from py_authz.core.tenant_store import InMemoryTenantStore
 class FakeMigrationManager:
     instances: list["FakeMigrationManager"] = []
 
-    def __init__(self, *, api_url, tenant_store, model_registry):
-        self.api_url = api_url
+    def __init__(self, *, connection, tenant_store, model_registry):
+        self.connection = connection
+        self.api_url = connection.api_url
         self.tenant_store = tenant_store
         self.model_registry = model_registry
         self.migrate_all_calls: list[list[str]] = []
@@ -497,3 +498,23 @@ async def test_build_backends_redis_and_conn_fallback(monkeypatch):
     finally:
         await tenant_store.close()
         await model_registry.close()
+
+
+@pytest.mark.asyncio
+async def test_migrate_command_authenticates_with_fga_api_token(monkeypatch):
+    """SEC3-5: the CLI reads OpenFGA credentials from the environment."""
+    monkeypatch.setenv("FGA_API_TOKEN", "secret-key")
+    tenant_store = InMemoryTenantStore()
+    await tenant_store.set("t1", "store-1")
+
+    async def fake_build_backends(backend, conn):
+        from py_authz.core.model_registry import InMemoryModelRegistry
+
+        return tenant_store, InMemoryModelRegistry()
+
+    monkeypatch.setattr(migrate_module, "_build_backends", fake_build_backends)
+
+    await migrate_command(api_url="http://fake", tenant_ids=["t1"])
+
+    connection = FakeMigrationManager.instances[0].connection
+    assert connection.authenticated is True

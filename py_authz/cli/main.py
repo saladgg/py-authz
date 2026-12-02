@@ -7,9 +7,12 @@ from importlib.metadata import PackageNotFoundError, version
 
 import anyio
 
+from py_authz.cli.commands.audit import audit_purge_command
 from py_authz.cli.commands.db import db_migrate_command, db_status_command
 from py_authz.cli.commands.generate import generate_command
+from py_authz.cli.commands.inspect import check_command, diff_command
 from py_authz.cli.commands.migrate import migrate_command
+from py_authz.cli.commands.model_test import test_command
 from py_authz.cli.commands.sync import sync_command
 from py_authz.core.exceptions import (
     AuthzError,
@@ -62,18 +65,25 @@ def _package_version() -> str:
 # per-argument `help=` text can't drift out of sync with each other.
 _ENV_VARS = """\
 Environment variables (used as fallbacks — see "Config precedence" below):
-  FGA_STORE_ID        OpenFGA store ID                 (sync)
-  FGA_API_URL         OpenFGA API base URL              (sync, migrate)
-  FGA_MODEL_ID        OpenFGA authorization model ID    (sync)
+  FGA_STORE_ID        OpenFGA store ID                 (sync, diff, check)
+  FGA_API_URL         OpenFGA API base URL              (sync, migrate, diff, check, test)
+  FGA_MODEL_ID        OpenFGA authorization model ID    (sync, check)
+  FGA_API_TOKEN / FGA_CLIENT_ID+SECRET+TOKEN_URL  OpenFGA credentials (every command above)
   TENANT_STORE_BACKEND  postgres | redis | memory        (migrate --backend)
   TENANT_STORE_CONN   Postgres DSN / Redis URL          (migrate --backend postgres|redis)
-  POSTGRES_DSN        Postgres DSN                      (db migrate, db status)
+  POSTGRES_DSN        Postgres DSN                      (db migrate, db status, audit purge)
 """
 
 _EPILOG = f"""\
 Examples:
   # Generate the OpenFGA schema from your registered models
   py-authz generate-model --module myapp.authz.models --output model.json
+
+  # Review it as DSL; preview what a sync would change; assert it in CI
+  py-authz generate-model --module myapp.authz.models --format dsl
+  py-authz diff --module myapp.authz.models --exit-code
+  py-authz test --module myapp.authz.models tests/authz/*.fga.yaml
+  py-authz check user:anne viewer document:roadmap
 
   # Diff + sync to a running OpenFGA instance
   py-authz sync --module myapp.authz.models --api-url http://localhost:8082 --store-id $STORE_ID
@@ -87,6 +97,10 @@ Examples:
 
   # Apply pending database migrations (a deploy step; see docs/upgrading.md)
   py-authz db migrate --dsn $POSTGRES_DSN
+
+  # Delete audit rows older than 90 days, in batches (preview first)
+  py-authz audit purge --older-than 90d --dry-run
+  py-authz audit purge --older-than 90d --yes
 
 {_ENV_VARS}
 Config precedence: an explicit CLI flag always wins over its matching env
@@ -137,6 +151,12 @@ def main():
         help="Python module path to import first, so its @ResourceModel classes register "
         "(e.g. myapp.authz.models)",
         required=False,
+    )
+    gen_parser.add_argument(
+        "--format",
+        choices=("json", "dsl"),
+        default="json",
+        help="Output format: OpenFGA JSON (default) or DSL for review",
     )
     gen_parser.add_argument(
         "--no-validate",
@@ -319,6 +339,110 @@ def main():
         help="Exit 1 if any migration is pending (for CI and deploy gates)",
     )
 
+    # -------------------------------------------------
+    # diff / check / test (DX3-21)
+    # -------------------------------------------------
+
+    def add_store_args(sub, *, model_id: bool = False) -> None:
+        sub.add_argument("--api-url", help="OpenFGA API base URL (env: FGA_API_URL)")
+        sub.add_argument("--store-id", help="OpenFGA store ID (env: FGA_STORE_ID)")
+        if model_id:
+            sub.add_argument("--model-id", help="Authorization model ID (env: FGA_MODEL_ID)")
+        sub.add_argument(
+            "--json", action="store_true", dest="json_output", help="Print JSON instead"
+        )
+
+    diff_parser = subparsers.add_parser(
+        "diff",
+        help="Show what `sync` would change in the store's model, without uploading",
+    )
+    diff_parser.add_argument("--module", help="Module to import so its models register")
+    diff_parser.add_argument(
+        "--exit-code", action="store_true", help="Exit 1 when the model would change"
+    )
+    add_store_args(diff_parser)
+
+    check_parser = subparsers.add_parser(
+        "check",
+        help="Run one OpenFGA check: USER RELATION OBJECT",
+        epilog="Example:\n  py-authz check user:anne viewer document:roadmap "
+        '--context \'{"now": "2026-12-02T00:00:00Z"}\'',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    check_parser.add_argument("user")
+    check_parser.add_argument("relation")
+    check_parser.add_argument("object")
+    check_parser.add_argument("--context", help="JSON object for conditions")
+    check_parser.add_argument(
+        "--contextual-tuple",
+        nargs=3,
+        action="append",
+        metavar=("USER", "RELATION", "OBJECT"),
+        dest="contextual_tuples",
+        help="A tuple for this check only (repeatable)",
+    )
+    check_parser.add_argument(
+        "--consistency", choices=("higher", "minimize"), help="OpenFGA consistency preference"
+    )
+    check_parser.add_argument(
+        "--fail-on-deny", action="store_true", help="Exit 1 when the check is denied"
+    )
+    add_store_args(check_parser, model_id=True)
+
+    test_parser = subparsers.add_parser(
+        "test",
+        help="Run OpenFGA model-test files (fga model test YAML) against your models",
+        description="Run OpenFGA model-test files. With --api-url/FGA_API_URL each test "
+        "gets an ephemeral store on that server; otherwise the in-memory testkit "
+        "evaluates the --module models (no conditions).",
+    )
+    test_parser.add_argument("files", nargs="+", help="Test files (.yaml/.yml/.json)")
+    test_parser.add_argument("--module", help="Module to import so its models register")
+    test_parser.add_argument("--api-url", help="Real OpenFGA to test against (env: FGA_API_URL)")
+    test_parser.add_argument(
+        "--testkit",
+        action="store_true",
+        help="Use the in-memory testkit even if FGA_API_URL is set",
+    )
+    test_parser.add_argument("--verbose", action="store_true", help="Also list passing assertions")
+    test_parser.add_argument(
+        "--json", action="store_true", dest="json_output", help="Print a JSON report"
+    )
+
+    # -------------------------------------------------
+    # audit
+    # -------------------------------------------------
+
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Audit-log maintenance (retention)",
+        description="Audit-log maintenance for the Postgres `audit_logs` table.",
+        epilog="Examples:\n  py-authz audit purge --older-than 90d --dry-run\n"
+        "  py-authz audit purge --before 2026-01-01 --tenant acme --yes\n\n" + _ENV_VARS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    audit_sub = audit_parser.add_subparsers(dest="audit_command", required=True)
+    purge = audit_sub.add_parser(
+        "purge",
+        help="Delete audit rows older than a cutoff, oldest first, in short batches",
+    )
+    cutoff = purge.add_mutually_exclusive_group(required=True)
+    cutoff.add_argument("--older-than", help="Relative cutoff: 30m, 12h, 90d, 4w")
+    cutoff.add_argument("--before", help="Absolute cutoff: an ISO date/time (naive means UTC)")
+    purge.add_argument("--tenant", dest="tenant_id", help="Only this tenant's rows")
+    purge.add_argument(
+        "--batch-size", type=int, default=10_000, help="Rows per DELETE (default: 10000)"
+    )
+    purge.add_argument(
+        "--max-batches", type=int, default=None, help="Stop after N batches (a time budget)"
+    )
+    purge.add_argument("--dry-run", action="store_true", help="Count matching rows only")
+    purge.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
+    purge.add_argument("--dsn", required=False, help="Postgres DSN (env: POSTGRES_DSN)")
+    purge.add_argument(
+        "--json", action="store_true", dest="json_output", help="Print a JSON summary"
+    )
+
     args = parser.parse_args()
 
     # `TenantManager`/`MigrationManager` (used by `migrate`) emit progress
@@ -333,7 +457,7 @@ def main():
         if args.command == "generate-model":
             if args.module:
                 load_module(args.module)
-            generate_command(output=args.output, validate=not args.no_validate)
+            generate_command(output=args.output, validate=not args.no_validate, fmt=args.format)
 
         elif args.command == "sync":
             if args.module:
@@ -405,6 +529,61 @@ def main():
                 )
                 if code:
                     raise SystemExit(code)
+
+        elif args.command in ("diff", "check", "test"):
+            if getattr(args, "module", None):
+                load_module(args.module)
+            if args.command == "diff":
+                call = functools.partial(
+                    diff_command,
+                    api_url=args.api_url,
+                    store_id=args.store_id,
+                    json_output=args.json_output,
+                    exit_code=args.exit_code,
+                )
+            elif args.command == "check":
+                call = functools.partial(
+                    check_command,
+                    args.user,
+                    args.relation,
+                    args.object,
+                    api_url=args.api_url,
+                    store_id=args.store_id,
+                    model_id=args.model_id,
+                    context=args.context,
+                    contextual_tuples=args.contextual_tuples,
+                    consistency=args.consistency,
+                    json_output=args.json_output,
+                    fail_on_deny=args.fail_on_deny,
+                )
+            else:
+                call = functools.partial(
+                    test_command,
+                    args.files,
+                    api_url=args.api_url,
+                    testkit=args.testkit,
+                    verbose=args.verbose,
+                    json_output=args.json_output,
+                )
+            code = anyio.run(call)
+            if code:
+                raise SystemExit(code)
+
+        elif args.command == "audit":
+            anyio.run(
+                functools.partial(
+                    audit_purge_command,
+                    dsn=args.dsn,
+                    older_than=args.older_than,
+                    before=args.before,
+                    tenant_id=args.tenant_id,
+                    batch_size=args.batch_size,
+                    max_batches=args.max_batches,
+                    dry_run=args.dry_run,
+                    yes=args.yes,
+                    json_output=args.json_output,
+                )
+            )
 
         else:
             parser.print_help()

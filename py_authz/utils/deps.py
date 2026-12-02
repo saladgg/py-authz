@@ -86,3 +86,34 @@ def redis_from_url(url: str, **overrides):
     option)."""
     redis = require_redis()
     return redis.from_url(url, **{**REDIS_CLIENT_DEFAULTS, **overrides})
+
+
+def require_django():
+    """Ensure Django is available (DX3-18)."""
+    try:
+        from django.http import HttpRequest, JsonResponse
+
+        return HttpRequest, JsonResponse
+    except ImportError as e:  # pragma: no cover
+        raise RuntimeError("Django support requires `pip install py-authz[django]`") from e
+
+
+def require_drf():
+    """Ensure Django REST framework is available (DX3-18)."""
+    try:
+        from rest_framework.exceptions import APIException
+        from rest_framework.permissions import BasePermission
+
+        return APIException, BasePermission
+    except ImportError as e:  # pragma: no cover
+        raise RuntimeError("DRF support requires `pip install py-authz[drf]`") from e
+
+
+def require_flask():
+    """Ensure Flask is available (DX3-18)."""
+    try:
+        from flask import abort, g, jsonify, request
+
+        return abort, g, jsonify, request
+    except ImportError as e:  # pragma: no cover
+        raise RuntimeError("Flask support requires `pip install py-authz[flask]`") from e

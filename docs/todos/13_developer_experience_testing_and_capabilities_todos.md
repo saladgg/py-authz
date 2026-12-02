@@ -4,9 +4,13 @@ Execution checklist for
 [`13_developer_experience_testing_and_capabilities.md`](13_developer_experience_testing_and_capabilities.md).
 IDs match that file.
 
-> **Status (2026-11-25):** Tier 0 fully shipped (DX3-1, DX3-2, DX3-7,
-> DX3-8), plus DX3-3. **Still open:** the rest of Tier 1 (DX3-4/5/6),
-> Tiers 2–3 (docs and panel UX) and Tier 4 (new capabilities).
+> **Status (2026-12-02): fully shipped.** Tier 0 (DX3-1, DX3-2, DX3-7,
+> DX3-8) and DX3-3 landed first (2026-11-25), followed by Tiers 1–2.
+> Batch 5 (2026-12-02) shipped the panel UX (DX3-13 to DX3-16) and all of
+> Tier 4: conditions (DX3-17), the Django/DRF/Flask/ASGI adapters
+> (DX3-18), consistency/ListUsers/BatchCheck/ReadChanges (DX3-19),
+> tracing (DX3-20), model tooling (DX3-21) and audit purge (DX3-22).
+> Each Tier 4 item has a design note in `docs/design/`.
 
 ---
 
@@ -102,21 +106,144 @@ IDs match that file.
 
 ## Tier 3 — Control-panel UX
 
-- [ ] **DX3-13 — Error boundaries, loading states, 401 → logout, guarded
+- [x] **DX3-13 — Error boundaries, loading states, 401 → logout, guarded
   JSON parse.**
-- [ ] **DX3-14 — Surface API errors; real pagination and totals.**
-- [ ] **DX3-15 — Mobile navigation sheet.**
-- [ ] **DX3-16 — Label associations, `aria-current`, move `shadcn` to
+  Shipped (batch 5):
+  - `apiFetch` wraps network failures and non-JSON bodies in `ApiError`.
+  - A 401 from `/auth/me` sends the browser to `/login` with a "session
+    expired" notice. Other failures in the layout reach `app/error.tsx`.
+  - Error boundaries: `(app)/error.tsx` and `app/error.tsx` offer retry
+    and sign-out; `global-error.tsx` covers the root layout.
+  - Added `not-found.tsx` and an `(app)/loading.tsx` skeleton.
+- [x] **DX3-14 — Surface API errors; real pagination and totals.**
+  Shipped (batch 5):
+  - `lib/load.ts` replaces `.catch(() => ({ items: [] }))`. A failure
+    becomes an inline `LoadError` with a role hint on 403.
+  - It calls `unstable_rethrow`, so Next's `redirect()` and its
+    dynamic-rendering bailout still propagate. The old catches had
+    swallowed both.
+  - Every tenant store can count tenants, and the list route returns
+    `total`.
+  - Tenants page: offset pagination with "x–y of N".
+  - Dashboard: the tenant count comes from `total`, so it is no longer
+    capped at 1000.
+  - Tenant pickers page through every tenant instead of stopping at 500.
+  - Audit log: keyset cursors (REL3-15).
+- [x] **DX3-15 — Mobile navigation sheet.**
+  Shipped (batch 5): a header menu button opens `NavSidebar` in a
+  left-hand Sheet below `md`, and it closes on navigation.
+- [x] **DX3-16 — Label associations, `aria-current`, move `shadcn` to
   devDependencies, `engines`.**
+  Shipped (batch 5):
+  - Every form label is associated with its control.
+  - The scopes checkbox group has a label.
+  - Nav links set `aria-current="page"`.
+  - `@types/node` is `^22` and `engines.node` is `>=22`, matching CI and
+    the image.
+  - `shadcn` was already a devDependency.
 
 ## Tier 4 — New capabilities (each needs a short design note first)
 
-- [ ] **DX3-17 — Conditions, wildcards and usersets in the modeling DSL
-  and in grants.** Blocked on `11`'s ARCH3-3 and ARCH3-6.
-- [ ] **DX3-18 — Django/DRF, Flask and ASGI adapters on top of
-  `SyncAuthz`.** Blocked on `11`'s ARCH3-2.
-- [ ] **DX3-19 — Consistency, ListUsers, BatchCheck, Expand,
+- [x] **DX3-17 — Conditions, wildcards and usersets in the modeling DSL
+  and in grants.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-17-conditions.md`](../design/dx3-17-conditions.md).
+  ARCH3-6 had already added wildcard and userset subjects (generator and
+  testkit). This adds conditions:
+  - `Condition(name, expression, parameters)` with typed parameters
+    (`timestamp`, `list<string>`, ...). `cond.on("user")` in `subjects=`
+    emits `{"type": "user", "condition": ...}` and the model's
+    `conditions` block. Undeclared or conflicting conditions are
+    rejected, and the validator checks condition references.
+  - `Authz.grant(..., condition=cond.ref(**context))`, conditional
+    entries in `grant_many`, and `ContextualTuple(condition=)`.
+  - Testkit: tuples keep their condition, and strict mode matches
+    `user with cond`. `condition_evaluators=` supplies Python stand-ins
+    for CEL. Without one, it raises; a missing parameter is rejected
+    as OpenFGA rejects it.
+  - Unit tests, plus a live test against real OpenFGA.
+- [x] **DX3-18 — Django/DRF, Flask and ASGI adapters on top of
+  `SyncAuthz`.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-18-sync-adapters.md`](../design/dx3-18-sync-adapters.md):
+  - `adapters/_decision.py` holds the FastAPI adapter's decision table,
+    shared by every adapter: 403 denied, 401 no identity, 503 outage
+    (or allow with `fail_open`), and 500 on `UpstreamRequestRejected`,
+    which never fails open.
+  - Django: `@require_django`, using `SyncAuthz`. DRF:
+    `authz_permission(...)` builds a `BasePermission` with object-level
+    and optional view-level checks, and raises 503/500 as
+    `APIException`s.
+  - Flask: `@require_flask`, plus `flask_check()` for `before_request`.
+  - ASGI: `AuthzMiddleware(app, authz, rule)` on the async `Authz`. A
+    denied websocket is closed with 1008.
+  - New extras: `django`, `drf` and `flask`, kept out of `all`. Tests use
+    the real frameworks and the real `SyncAuthz`.
+- [x] **DX3-19 — Consistency, ListUsers, BatchCheck, Expand,
   ReadChanges.**
-- [ ] **DX3-20 — Optional OpenTelemetry tracing extra.**
-- [ ] **DX3-21 — DSL output, `py-authz test`/`check`/`diff`.**
-- [ ] **DX3-22 — `py-authz audit purge`.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-19-openfga-query-apis.md`](../design/dx3-19-openfga-query-apis.md):
+  - `Consistency` enum, with a per-call `consistency=` on every read
+    and client/connection defaults.
+  - New client calls: `batch_check` (chunked at 50, per-item errors),
+    `list_users` (subjects flattened to `user:x`, `group:g#member`,
+    `user:*`) and `read_changes`.
+  - `bulk_enforce`: cache first, then `batch_check`. It falls back to
+    fan-out on a 404 and now returns results in input order (they used
+    to come back in completion order).
+  - A `HIGHER_CONSISTENCY` request skips the decision-cache read.
+  - New `Authz` methods: `bulk_enforce`, `list_users`, `expand`,
+    `read_changes` and `invalidate_from_changes`. `consistency=` is
+    available on `enforce`, `can`, `require`, `read_tuples` and
+    `SyncAuthz`.
+  - The testkit implements `list_users`.
+  - There is a live test for batch-check, list-users and read-changes
+    (run with `make test-live`).
+- [x] **DX3-20 — Optional OpenTelemetry tracing extra.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-20-opentelemetry.md`](../design/dx3-20-opentelemetry.md):
+  - The `py-authz[otel]` extra installs `opentelemetry-api` only, and
+    `py_authz/core/tracing.py` is a no-op without it.
+  - Spans:
+    - `py_authz.enforce`, `py_authz.bulk_enforce` and
+      `py_authz.list_objects`;
+    - `py_authz.cache.get` and `py_authz.cache.set`;
+    - a CLIENT span per OpenFGA call, named after its route template
+      (`{store_id}`).
+  - Spans carry no user or object ids. A denial is not an error.
+  - `traceparent` is injected into every OpenFGA request.
+  - `CONTROL_PLANE_OTEL=true` instruments the API with
+    `FastAPIInstrumentor`, and fails loudly if it isn't installed.
+  - Tested with the SDK's in-memory exporter.
+- [x] **DX3-21 — DSL output, `py-authz test`/`check`/`diff`.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-21-model-tooling.md`](../design/dx3-21-model-tooling.md):
+  - `py_authz.modeling.dsl.to_dsl()` renders schema 1.1 JSON as DSL,
+    including wildcards, usersets, conditions and nested `or`/`and`/
+    `but not`. `generate-model --format dsl` uses it.
+  - `py-authz test FILE...` runs `fga model test` YAML or JSON files
+    (`tuples`, `tuple_file(s)`, `check`, `list_objects`, `list_users`):
+    - on a real OpenFGA, with an ephemeral store per test that is
+      deleted afterwards;
+    - or on the strict in-memory testkit, which refuses conditions and
+      in-file models instead of passing them silently.
+    It exits 1 on any failure, and `--json` prints a report.
+  - `py-authz check USER RELATION OBJECT` supports `--context`,
+    `--contextual-tuple`, `--consistency` and `--fail-on-deny`.
+  - `py-authz diff` runs `ModelLifecycle.plan()` without uploading, and
+    `--exit-code` makes it fail when the model would change.
+  - PyYAML joins the `cli` extra, and `all` now includes `cli`.
+- [x] **DX3-22 — `py-authz audit purge`.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-22-audit-purge.md`](../design/dx3-22-audit-purge.md):
+  - `PostgresAuditQuery.purge()` deletes oldest-first in batches of
+    `DELETE ... WHERE id IN (SELECT ... LIMIT n)`, one short transaction
+    each. It supports `max_batches` and `pause`. `count_before()` backs
+    dry runs.
+  - CLI: `py-authz audit purge --older-than 90d | --before DATE
+    [--tenant] [--batch-size] [--max-batches] [--dry-run] [--yes]`.
+    Like `migrate --all-tenants`, it asks for confirmation on a TTY and
+    requires `--yes` without one.
+  - The partitioning recipe stays in
+    `audit_logs_retention.example.sql`.
+  - Covered by unit tests and a live test against real Postgres.

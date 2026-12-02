@@ -92,6 +92,16 @@ check-dist: ## Build the wheel and assert every install extra is in its metadata
 	uv build --wheel --out-dir dist/
 	uv run python scripts/check_dist.py dist/
 
+.PHONY: openapi openapi-check
+openapi: ## Regenerate control-panel/openapi.json and the panel's TS types from the API's response models (ARCH3-18)
+	uv run python scripts/export_openapi.py control-panel/openapi.json
+	cd control-panel && pnpm gen:types
+
+openapi-check: ## Fail if control-panel/openapi.json is stale against the routes' response models
+	uv run python scripts/export_openapi.py control-panel/openapi.json
+	git diff --exit-code -- control-panel/openapi.json || \
+		(echo "openapi.json is stale: run 'make openapi' and commit the result" >&2; exit 1)
+
 .PHONY: audit
 audit: ## Scan dependencies for known vulnerabilities (see SEC2-8)
 	# --skip-editable: the project itself is installed editable and is not on
@@ -100,7 +110,7 @@ audit: ## Scan dependencies for known vulnerabilities (see SEC2-8)
 	uv run pip-audit --skip-editable
 
 .PHONY: check
-check: format-check lint audit test check-dist ## Mirror CI's lint-test job: format-check + lint + audit + test + check-dist
+check: format-check lint audit test check-dist openapi-check ## Mirror CI's lint-test job: format-check + lint + audit + test + check-dist + openapi-check
 
 .PHONY: check-all
 check-all: check panel-check ## Everything CI runs except the live integration job (Python + control panel)
@@ -214,7 +224,7 @@ control-plane-ready: ## Probe a running control-plane API: /livez, then /readyz 
 # control-plane API above. Requires pnpm; see control-panel/README.md.
 # ----------------------------------------------------------
 
-.PHONY: panel-install panel-dev panel-build panel-lint panel-typecheck panel-test panel-audit panel-check
+.PHONY: panel-install panel-dev panel-build panel-lint panel-typecheck panel-test panel-audit panel-check panel-types-check
 
 panel-install: ## Install the control-panel frontend's dependencies (exactly as locked)
 	cd control-panel && pnpm install --frozen-lockfile
@@ -234,10 +244,13 @@ panel-typecheck: ## Type-check the control-panel frontend (tsc --noEmit)
 panel-test: ## Run the control-panel unit tests (vitest)
 	cd control-panel && pnpm test
 
+panel-types-check: ## Fail if src/lib/api-schema.ts is stale against openapi.json
+	cd control-panel && pnpm gen:types && git diff --exit-code -- src/lib/api-schema.ts
+
 panel-audit: ## Scan the control-panel's production dependencies for known vulnerabilities
 	cd control-panel && pnpm audit --prod
 
-panel-check: panel-install panel-lint panel-typecheck panel-test panel-build panel-audit ## Mirror CI's control-panel job
+panel-check: panel-install panel-types-check panel-lint panel-typecheck panel-test panel-build panel-audit ## Mirror CI's control-panel job
 
 # ----------------------------------------------------------
 # Docker

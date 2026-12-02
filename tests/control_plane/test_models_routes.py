@@ -1,11 +1,8 @@
 """Tests for py_authz.control_plane.routes.models (CP-6): current-model
 view, sync (dry-run + real), version history, and rollback.
 
-`sync_model`/`rollback_model` construct a real `OpenFGAClient.for_tenant`
-+ `ModelSync` internally (there's no injection point at the route level)
-— monkeypatched at the module's own imported names, mirroring
-`tests/core/test_tenant_manager.py`'s established pattern for the same
-situation in `TenantManager.provision()`.
+The routes run the real `ModelLifecycle` (ARCH3-12) — validation, registry,
+version recording — against a fake OpenFGA client from a fake connection.
 """
 
 from datetime import datetime
@@ -18,54 +15,38 @@ from py_authz.control_plane.errors import authz_error_handler
 from py_authz.control_plane.model_versions import ModelVersion
 from py_authz.control_plane.rbac_model import SYSTEM_OBJECT_ID, System, Tenant
 from py_authz.control_plane.routes import models as models_routes
-from py_authz.control_plane.settings import ControlPlaneSettings
 from py_authz.core.exceptions import AuthzError
+from py_authz.core.model_lifecycle import ModelLifecycle
+from py_authz.core.model_registry import InMemoryModelRegistry
 from py_authz.core.tenant_store import InMemoryTenantStore
 from py_authz.core.types import Identity
+from py_authz.modeling.generator import generate_model
 
 from .conftest import bearer
 
 
 class FakeOpenFGAClient:
     instances: list["FakeOpenFGAClient"] = []
+    #: What every new client reports as the store's latest model.
+    latest_model: dict | None = {"id": "old-model", "schema_version": "1.1", "type_definitions": []}
 
-    def __init__(self, *, api_url, store_id=None, model_id=None):
-        self.api_url = api_url
+    def __init__(self, store_id=None, model_id=None):
         self.store_id = store_id
         self.model_id = model_id
-        self.latest_model: dict | None = {"id": "old-model", "type_definitions": []}
-        self.aclose_called = False
+        self.uploads: list[dict] = []
         FakeOpenFGAClient.instances.append(self)
 
-    @classmethod
-    def for_tenant(cls, *, api_url, store_id=None, model_id=None, **kwargs):
-        return cls(api_url=api_url, store_id=store_id, model_id=model_id)
-
     async def get_latest_model(self):
-        return self.latest_model
+        return FakeOpenFGAClient.latest_model
 
-    async def aclose(self):
-        self.aclose_called = True
+    async def write_authorization_model(self, model):
+        self.uploads.append(model)
+        return {"authorization_model_id": "new-model-id"}
 
 
-class FakeModelSync:
-    instances: list["FakeModelSync"] = []
-    #: Class-level so a test can flip it before the route constructs its
-    #: own instance (the route builds this internally — there's no
-    #: per-request injection point to hand a pre-configured one through).
-    changed_result: bool = True
-
-    def __init__(self, fga_client, model_factory=None):
-        self.fga_client = fga_client
-        self.model_factory = model_factory
-        self.sync_calls: list[bool] = []
-        self.last_sync_changed: bool | None = None
-        FakeModelSync.instances.append(self)
-
-    async def sync(self, force=False):
-        self.sync_calls.append(force)
-        self.last_sync_changed = FakeModelSync.changed_result
-        return "new-model-id"
+class FakeConnection:
+    def client(self, store_id=None, model_id=None):
+        return FakeOpenFGAClient(store_id, model_id)
 
 
 class FakeModelVersionStore:
@@ -104,12 +85,18 @@ class FakeModelVersionStore:
 
 
 @pytest.fixture(autouse=True)
-def patch_openfga_and_sync(monkeypatch):
+def reset_fake_openfga(monkeypatch):
     FakeOpenFGAClient.instances = []
-    FakeModelSync.instances = []
-    FakeModelSync.changed_result = True
-    monkeypatch.setattr(models_routes, "OpenFGAClient", FakeOpenFGAClient)
-    monkeypatch.setattr(models_routes, "ModelSync", FakeModelSync)
+    monkeypatch.setattr(
+        FakeOpenFGAClient,
+        "latest_model",
+        {"id": "old-model", "schema_version": "1.1", "type_definitions": []},
+    )
+
+
+@pytest.fixture
+def model_registry():
+    return InMemoryModelRegistry()
 
 
 @pytest.fixture
@@ -124,7 +111,13 @@ def model_version_store():
 
 @pytest.fixture
 def app(
-    rbac_authz, oidc_validator, operator_store, bootstrapper, tenant_store, model_version_store
+    rbac_authz,
+    oidc_validator,
+    operator_store,
+    bootstrapper,
+    tenant_store,
+    model_version_store,
+    model_registry,
 ):
     fastapi_app = FastAPI()
     fastapi_app.add_exception_handler(AuthzError, authz_error_handler)
@@ -136,10 +129,9 @@ def app(
     fastapi_app.state.bootstrapper = bootstrapper
     fastapi_app.state.tenant_store = tenant_store
     fastapi_app.state.model_version_store = model_version_store
-    fastapi_app.state.settings = ControlPlaneSettings(
-        fga_api_url="http://fake-openfga",
-        rbac_fga_api_url="http://fake-openfga",
-        rbac_fga_store_id="rbac-store",
+    fastapi_app.state.fga_connection = FakeConnection()
+    fastapi_app.state.model_lifecycle = ModelLifecycle(
+        model_registry=model_registry, version_store=model_version_store
     )
 
     return fastapi_app
@@ -198,14 +190,12 @@ async def test_dry_run_reports_would_change_without_recording_a_version(
     assert body["dry_run"] is True
     assert body["would_change"] is True  # FakeOpenFGAClient's stub model != the real one
     assert model_version_store.recorded == []
-    # Dry run closes the client it opened, and never touches ModelSync.
-    assert FakeOpenFGAClient.instances[-1].aclose_called is True
-    assert FakeModelSync.instances == []
+    assert FakeOpenFGAClient.instances[-1].uploads == []
 
 
 @pytest.mark.asyncio
 async def test_real_sync_records_a_version_when_changed(
-    client, rbac_authz, tenant_store, model_version_store
+    client, rbac_authz, tenant_store, model_version_store, model_registry
 ):
     await tenant_store.set("acme", "store-for-acme")
     await rbac_authz.grant(Identity(id="user:alice"), "admin", Tenant(id="acme"))
@@ -217,7 +207,9 @@ async def test_real_sync_records_a_version_when_changed(
     assert body == {"tenant_id": "acme", "model_id": "new-model-id", "changed": True}
     assert len(model_version_store.recorded) == 1
     assert model_version_store.recorded[0]["created_by"] == "user:alice"
-    assert FakeOpenFGAClient.instances[-1].aclose_called is True
+    assert FakeOpenFGAClient.instances[-1].store_id == "store-for-acme"
+    # ARCH3-12: this path now also records the tenant's active model.
+    assert await model_registry.get("acme") == "new-model-id"
 
 
 @pytest.mark.asyncio
@@ -226,12 +218,12 @@ async def test_real_sync_does_not_record_a_version_when_unchanged(
 ):
     await tenant_store.set("acme", "store-for-acme")
     await rbac_authz.grant(Identity(id="user:alice"), "admin", Tenant(id="acme"))
-    FakeModelSync.changed_result = False
+    FakeOpenFGAClient.latest_model = {"id": "current-model", **generate_model()}
 
     resp = client.post("/api/v1/models/sync", headers=bearer(), params={"tenant_id": "acme"})
 
     assert resp.status_code == 200
-    assert resp.json()["changed"] is False
+    assert resp.json() == {"tenant_id": "acme", "model_id": "current-model", "changed": False}
     assert model_version_store.recorded == []
 
 
@@ -304,10 +296,12 @@ async def test_rollback_forces_a_sync_to_the_old_schema_and_records_a_new_versio
 ):
     await tenant_store.set("acme", "store-for-acme")
     await rbac_authz.grant(Identity(id="user:alice"), "admin", Tenant(id="acme"))
+    old_schema = {"schema_version": "1.1", "type_definitions": [{"type": "user"}]}
+    FakeOpenFGAClient.latest_model = {"id": "m1", **old_schema}  # looks unchanged
     await model_version_store.record(
         tenant_id="acme",
         model_id="m1",
-        schema_json={"id": "old-schema"},
+        schema_json=old_schema,
         change_summary="initial",
         created_by="user:alice",
     )
@@ -323,9 +317,8 @@ async def test_rollback_forces_a_sync_to_the_old_schema_and_records_a_new_versio
         "model_id": "new-model-id",
         "rolled_back_to_version": 1,
     }
-    # force=True — a rollback always re-syncs, even if the diff looks like
-    # a no-op (mirrors ModelSync.sync's own `force` contract).
-    assert FakeModelSync.instances[-1].sync_calls == [True]
-    assert FakeModelSync.instances[-1].model_factory() == {"id": "old-schema"}
+    # force=True — a rollback always re-syncs, even when the diff is a
+    # no-op, and uploads exactly the recorded schema.
+    assert FakeOpenFGAClient.instances[-1].uploads == [old_schema]
     assert len(model_version_store.recorded) == 2
     assert "rolled back to version 1" in model_version_store.recorded[-1]["change_summary"]

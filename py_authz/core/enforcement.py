@@ -13,13 +13,16 @@ from py_authz.core.context import get_request_id
 from py_authz.core.exceptions import (
     AuthorizationDenied,
     InvalidAuthzRequest,
+    UpstreamRequestRejected,
 )
 from py_authz.core.logging import logger
 from py_authz.core.protocols import FGAClientProtocol
+from py_authz.core.tracing import start_span
 from py_authz.core.types import (
     AuthzExplanation,
     AuthzRequest,
     BulkAuthzResult,
+    Consistency,
     ContextualTuple,
     Identity,
 )
@@ -145,6 +148,9 @@ class AuthzEngine:
         #: their own (a "cache stampede" right after a flush/restart, or
         #: the instant a hot key's TTL expires — see REL2-6).
         self._inflight_checks: dict[str, asyncio.Task[bool]] = {}
+        #: Flipped off the first time the server answers 404 to
+        #: `/batch-check` (OpenFGA < 1.8); `bulk_enforce` then fans out.
+        self._batch_check_supported = True
 
     def _extract_path(self, explanation_data) -> list[str] | None:
         """
@@ -189,6 +195,20 @@ class AuthzEngine:
         else:
             await self.cache.clear()
 
+    async def purge_cache(self) -> None:
+        """
+        Drop every cached decision in this engine's namespace (all of the
+        cache when it has none) — e.g. after a model change (ARCH3-12).
+        Clears the whole cache when the backend has no `delete_by_prefix`.
+        """
+        if not self.cache:
+            return
+        delete_by_prefix = getattr(self.cache, "delete_by_prefix", None)
+        if self.cache_namespace and delete_by_prefix is not None:
+            await delete_by_prefix(f"{self.cache_namespace}:")
+        else:
+            await self.cache.clear()
+
     async def enforce(
         self,
         request: AuthzRequest,
@@ -222,6 +242,18 @@ class AuthzEngine:
             AuthorizationDenied:
                 If access is denied and raise_on_denied resolves to True.
         """
+        with start_span(
+            "py_authz.enforce",
+            attributes={
+                "py_authz.relation": request.action,
+                "py_authz.object_type": getattr(request.resource, "type", None),
+                "py_authz.tenant_id": self.tenant_id,
+            },
+            expected=(AuthorizationDenied, InvalidAuthzRequest),
+        ) as span:
+            return await self._enforce(request, raise_on_denied=raise_on_denied, span=span)
+
+    async def _enforce(self, request: AuthzRequest, *, raise_on_denied: bool | None, span) -> bool:
 
         self._validate_request(request)
 
@@ -238,29 +270,13 @@ class AuthzEngine:
         # -------------------------------------------------
         cache_hit = False
 
-        if self.cache and cacheable:
-            try:
-                cached = await self.cache.get(cache_key)
-            except Exception:
-                # The cache is advisory, never load-bearing: a Redis blip
-                # must degrade to a real OpenFGA check, not turn a pure
-                # performance optimization into a hard outage for every
-                # authorization check (see DX2-4 — the same failure class
-                # SEC-3/SEC-1 already fixed for the audit logger and
-                # Keycloak key rotation).
-                logger.exception(
-                    json.dumps(
-                        {
-                            "event": "cache_get_failed",
-                            "request_id": get_request_id(),
-                            "cache_key": cache_key,
-                        }
-                    )
-                )
-                cached = None
+        if self.cache and request.reads_cache():
+            cached = await self._cache_get(cache_key)
 
             if cached is not None:
                 cache_hit = True
+                span.set_attribute("py_authz.cache_hit", True)
+                span.set_attribute("py_authz.allowed", bool(cached))
                 duration = (time.time() - start) * 1000
 
                 # Building/serializing this payload has a real cost
@@ -300,6 +316,8 @@ class AuthzEngine:
             [t.to_fga() for t in request.contextual_tuples] if request.contextual_tuples else None
         )
         allowed = await self._check_upstream(request, cache_key, cacheable, contextual)
+        span.set_attribute("py_authz.cache_hit", False)
+        span.set_attribute("py_authz.allowed", bool(allowed))
 
         duration = (time.time() - start) * 1000
 
@@ -360,7 +378,12 @@ class AuthzEngine:
                 object=request.resource.to_fga_object(),
                 contextual_tuples=contextual,
                 context=request.context,
+                **self._consistency_kwargs(request),
             )
+        if not request.reads_cache():
+            # HIGHER_CONSISTENCY (DX3-19): don't join an in-flight check
+            # that may have started before the caller's write.
+            return await self._check_and_cache(request, cache_key, contextual)
 
         # Every await on the shared task is shielded (REL3-1): the task is
         # shared by every coalesced caller, so cancelling one caller (a
@@ -410,13 +433,49 @@ class AuthzEngine:
             object=request.resource.to_fga_object(),
             contextual_tuples=contextual,
             context=request.context,
+            **self._consistency_kwargs(request),
         )
+        await self._cache_set(cache_key, allowed)
+        return allowed
 
+    @staticmethod
+    def _consistency_kwargs(request: AuthzRequest) -> dict:
+        """`consistency=` only when set, so FGA clients that predate it
+        (custom ones, older fakes) keep working (DX3-19)."""
+        return {"consistency": request.consistency} if request.consistency else {}
+
+    async def _cache_get(self, cache_key: str):
+        """The cache is advisory, never load-bearing: a Redis blip must
+        degrade to a real OpenFGA check, not turn a pure performance
+        optimization into an outage for every check (DX2-4 — the same
+        failure class SEC-3/SEC-1 fixed for audit logging and Keycloak
+        key rotation)."""
+        assert self.cache is not None  # noqa: S101 — callers check first
         try:
-            await self.cache.set(cache_key, allowed, ttl=self.cache_ttl)
+            with start_span("py_authz.cache.get") as span:
+                value = await self.cache.get(cache_key)
+                span.set_attribute("py_authz.cache_hit", value is not None)
+                return value
         except Exception:
-            # Same fail-safe policy as the cache read (DX2-4): a cache
-            # write failure must never affect the decision just made.
+            logger.exception(
+                json.dumps(
+                    {
+                        "event": "cache_get_failed",
+                        "request_id": get_request_id(),
+                        "cache_key": cache_key,
+                    }
+                )
+            )
+            return None
+
+    async def _cache_set(self, cache_key: str, allowed: bool) -> None:
+        """Same fail-safe policy as `_cache_get` (DX2-4): a cache write
+        failure must never affect the decision just made."""
+        assert self.cache is not None  # noqa: S101 — callers check first
+        try:
+            with start_span("py_authz.cache.set"):
+                await self.cache.set(cache_key, allowed, ttl=self.cache_ttl)
+        except Exception:
             logger.exception(
                 json.dumps(
                     {
@@ -426,8 +485,6 @@ class AuthzEngine:
                     }
                 )
             )
-
-        return allowed
 
     def _record_metrics(self, *, allowed: bool, cache_hit: bool, duration_ms: float) -> None:
         """No-op when no `metrics` was injected (the common case)."""
@@ -798,13 +855,18 @@ class AuthzEngine:
 
         contextual = [t.to_fga() for t in contextual_tuples] if contextual_tuples else None
 
-        objects = await self.fga_client.list_objects(
-            user=user.id,
-            relation=relation,
-            type=resource_type,
-            contextual_tuples=contextual,
-            context=context,
-        )
+        with start_span(
+            "py_authz.list_objects",
+            attributes={"py_authz.relation": relation, "py_authz.object_type": resource_type},
+        ) as span:
+            objects = await self.fga_client.list_objects(
+                user=user.id,
+                relation=relation,
+                type=resource_type,
+                contextual_tuples=contextual,
+                context=context,
+            )
+            span.set_attribute("py_authz.result_count", len(objects))
 
         duration = (time.time() - start) * 1000
 
@@ -855,35 +917,160 @@ class AuthzEngine:
         concurrency: int = 10,
     ) -> list[BulkAuthzResult]:
         """
-        Enforce many requests concurrently (bounded by `concurrency`).
+        Enforce many requests at once.
 
-        A failure on one request (e.g. a transient `ExternalServiceError`
-        from OpenFGA) does not abort the batch or discard the results
-        already computed for the other requests — it's captured on that
-        request's own `BulkAuthzResult.error` instead, and `allowed` is
-        `False` for that entry. See DX2-1: this previously let such an
-        exception propagate out of the whole call as an unhandled
-        `ExceptionGroup` (not an `AuthzError`, so `except AuthzError` at a
-        framework boundary didn't catch it either), discarding every
-        already-completed result in the batch.
+        Cache hits are answered first. The misses go to OpenFGA in as few
+        `/batch-check` calls as possible when the client supports it
+        (DX3-19), otherwise as concurrent `/check` calls bounded by
+        `concurrency`. Every decision is cached, audited and counted
+        exactly as `enforce()` would.
+
+        A failure on one request (an invalid request, a per-check error, a
+        transient `ExternalServiceError`) never aborts the batch: it lands
+        on that request's own `BulkAuthzResult.error`, with `allowed=False`
+        (DX2-1). If the engine raises on denial, a denial is reported the
+        same way, as an `AuthorizationDenied` error.
 
         Returns:
-            list[BulkAuthzResult]: exactly one result per input request,
-            regardless of whether any individual request's check failed.
+            list[BulkAuthzResult]: one result per input request, **in input
+            order**.
         """
-        semaphore = anyio.Semaphore(concurrency)
-        results: list[BulkAuthzResult] = []
+        with start_span("py_authz.bulk_enforce", attributes={"py_authz.batch_size": len(requests)}):
+            return await self._bulk_enforce(requests, concurrency)
 
-        async def worker(req: AuthzRequest):
+    async def _bulk_enforce(
+        self, requests: list[AuthzRequest], concurrency: int
+    ) -> list[BulkAuthzResult]:
+        results: list[BulkAuthzResult | None] = [None] * len(requests)
+        pending: list[int] = []
+        for index, request in enumerate(requests):
+            try:
+                self._validate_request(request)
+            except InvalidAuthzRequest as exc:
+                results[index] = BulkAuthzResult(request, False, error=exc)
+            else:
+                pending.append(index)
+
+        if pending and self._batch_check_supported and hasattr(self.fga_client, "batch_check"):
+            pending = await self._bulk_via_batch_check(requests, pending, results)
+
+        if pending:
+            await self._bulk_fan_out(requests, pending, results, concurrency)
+
+        return [r for r in results if r is not None]
+
+    async def _bulk_fan_out(
+        self,
+        requests: list[AuthzRequest],
+        pending: list[int],
+        results: list[BulkAuthzResult | None],
+        concurrency: int,
+    ) -> None:
+        semaphore = anyio.Semaphore(concurrency)
+
+        async def worker(index: int) -> None:
+            request = requests[index]
             async with semaphore:
                 try:
-                    allowed = await self.enforce(req)
-                    results.append(BulkAuthzResult(req, allowed))
+                    results[index] = BulkAuthzResult(request, await self.enforce(request))
                 except Exception as exc:
-                    results.append(BulkAuthzResult(req, False, error=exc))
+                    results[index] = BulkAuthzResult(request, False, error=exc)
 
         async with anyio.create_task_group() as tg:
-            for req in requests:
-                tg.start_soon(worker, req)
+            for index in pending:
+                tg.start_soon(worker, index)
 
-        return results
+    def _bulk_settle(
+        self,
+        results: list[BulkAuthzResult | None],
+        index: int,
+        request: AuthzRequest,
+        allowed: bool,
+        *,
+        cache_hit: bool,
+        duration_ms: float,
+    ) -> None:
+        self._record_metrics(allowed=allowed, cache_hit=cache_hit, duration_ms=duration_ms)
+        self._audit_decision(request, allowed, cache_hit=cache_hit)
+        try:
+            self._handle_result(allowed, request, raise_on_denied=self.raise_on_denied)
+        except AuthorizationDenied as exc:
+            results[index] = BulkAuthzResult(request, False, error=exc)
+        else:
+            results[index] = BulkAuthzResult(request, allowed)
+
+    async def _bulk_via_batch_check(
+        self,
+        requests: list[AuthzRequest],
+        pending: list[int],
+        results: list[BulkAuthzResult | None],
+    ) -> list[int]:
+        """Settle `pending` via cache + `batch_check`. Returns the indexes
+        still unsettled (all of them if the server lacks `/batch-check`)."""
+        start = time.time()
+        misses: list[int] = []
+        for index in pending:
+            request = requests[index]
+            if self.cache and request.reads_cache():
+                cached = await self._cache_get(self._scoped_cache_key(request))
+                if cached is not None:
+                    self._bulk_settle(
+                        results,
+                        index,
+                        request,
+                        cached,
+                        cache_hit=True,
+                        duration_ms=(time.time() - start) * 1000,
+                    )
+                    continue
+            misses.append(index)
+        if not misses:
+            return []
+
+        checks = []
+        for index in misses:
+            request = requests[index]
+            item: dict = {
+                "user": request.identity.id,
+                "relation": request.action,
+                "object": request.resource.to_fga_object(),
+            }
+            if request.contextual_tuples:
+                item["contextual_tuples"] = [t.to_fga() for t in request.contextual_tuples]
+            if request.context:
+                item["context"] = request.context
+            checks.append(item)
+        # One consistency per request: the stronger one wins.
+        strongest = (
+            {"consistency": Consistency.HIGHER_CONSISTENCY}
+            if any(requests[i].consistency is Consistency.HIGHER_CONSISTENCY for i in misses)
+            else {}
+        )
+
+        try:
+            outcomes = await self.fga_client.batch_check(checks, **strongest)  # type: ignore[attr-defined]
+        except UpstreamRequestRejected as exc:
+            if exc.status_code != 404:
+                outcomes = [exc] * len(misses)
+            else:
+                # OpenFGA < 1.8: no /batch-check. Fan out from now on.
+                self._batch_check_supported = False
+                logger.warning(
+                    json.dumps({"event": "batch_check_unsupported", "fallback": "check"})
+                )
+                return misses
+        except Exception as exc:
+            outcomes = [exc] * len(misses)
+
+        duration = (time.time() - start) * 1000 / len(misses)
+        for index, outcome in zip(misses, outcomes, strict=True):
+            request = requests[index]
+            if isinstance(outcome, Exception):
+                results[index] = BulkAuthzResult(request, False, error=outcome)
+                continue
+            if self.cache and request.is_cacheable():
+                await self._cache_set(self._scoped_cache_key(request), outcome)
+            self._bulk_settle(
+                results, index, request, outcome, cache_hit=False, duration_ms=duration
+            )
+        return []

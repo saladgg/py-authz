@@ -6,6 +6,54 @@ break or surprise an existing deployment. Newest first.
 
 ## Unreleased
 
+- **`AuthzEngine.bulk_enforce()` returns results in input order** and,
+  against OpenFGA 1.8+, sends cache misses through `/batch-check`
+  (DX3-19). Code that matched results back by `result.request` keeps
+  working. A custom FGA client that has a `batch_check` method must
+  match `OpenFGAClient.batch_check`'s signature.
+- **Model validation is on by default** (ARCH3-12). Every model sync (the
+  CLI, `TenantManager`, `MigrationManager`, the control plane and
+  `Authz.sync_model()`) now goes through `ModelLifecycle`, which runs
+  `DefaultModelValidator` before uploading. A model that OpenFGA would
+  have accepted but that fails validation (an undefined relation in a
+  rewrite, say) now raises `ModelValidationError`. To skip validation,
+  pass `ModelLifecycle(validator=None)`. `ModelSync` keeps
+  `validator=None` for compatibility. A sync that changes the model also
+  purges that store's cached decisions.
+- **`MultiTenantAuthz(model_id=)` is deprecated** (ARCH3-13) and warns.
+  Pass `model_registry=` to pin each tenant to the model id its last sync
+  recorded. Rows recorded before this release may hold stale ids (only
+  changed syncs used to record them), so run `py-authz migrate` once
+  before turning pinning on. The control plane keeps the registry
+  current but does not pin.
+- **`TenantManager` and `MigrationManager` take `connection=`** (an
+  `OpenFGAConnection`) and `model_lifecycle=`; `api_url=` still works.
+  Provisioning now force-syncs through `model_lifecycle` (default
+  `ModelLifecycle()`), so a new tenant's store gets a validated model and
+  a registry pin. A view from
+  `connection.client(store_id)` doesn't close the shared pool;
+  `connection.aclose()` does. Evicting a tenant from `MultiTenantAuthz`
+  no longer closes an HTTP pool.
+- **OpenFGA authentication** (SEC3-5). Set `FGA_API_TOKEN` or the
+  `FGA_CLIENT_ID`/`FGA_CLIENT_SECRET`/`FGA_TOKEN_URL` trio (see
+  `.env.example`). The control plane now logs a `SECURITY:` warning on
+  boot when its RBAC store shares an **unauthenticated** OpenFGA with the
+  tenant stores. Fix it by turning on OpenFGA auth or moving the RBAC
+  store to a separate server (see `docs/control_plane.md` §4), or
+  silence it in dev with
+  `CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA=true`. A future major
+  release may make this a startup error.
+- **One shared Postgres pool in the control plane** (REL3-14).
+  `CONTROL_PLANE_PG_POOL_MAX_SIZE` now caps the whole process (default
+  10), not each of the eight stores. If you raised it for per-store
+  headroom, recompute it: one replica now uses at most `max_size`
+  connections.
+- **`GET /api/v1/tenants` returns `total`** alongside `items`. Every
+  control-plane response now has a declared schema in `/openapi.json`.
+- **docker-compose: OpenFGA now persists to Postgres, and Postgres uses a
+  named volume** (REL3-23). Data in the old anonymous volume isn't
+  carried over: after `docker compose down`, re-run `examples/seed.py`
+  and re-create the RBAC store. Keycloak is pinned to 26.0.8.
 - **Schema migrations are versioned** (REL3-10). `apply_schema()` records
   each file in a new `schema_migrations` table and runs it only once,
   under an advisory lock. On an existing database, the first run re-runs

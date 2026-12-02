@@ -1,7 +1,8 @@
 import { PageHeader } from "@/components/app/page-header";
 import { RelationshipExplorer } from "@/components/app/relationship-explorer";
-import { apiFetch } from "@/lib/api";
-import type { ListResponse } from "@/lib/types";
+import { LoadError } from "@/components/app/load-error";
+import { load } from "@/lib/load";
+import { listAllTenantIds } from "@/lib/tenants";
 
 export default async function ExplorerPage({
   searchParams,
@@ -9,9 +10,7 @@ export default async function ExplorerPage({
   searchParams: Promise<{ tenant_id?: string }>;
 }) {
   const { tenant_id: initialTenantId } = await searchParams;
-  const tenants = await apiFetch<ListResponse<string>>("/api/v1/tenants", {
-    searchParams: { limit: 500 },
-  }).catch(() => ({ items: [] as string[] }));
+  const tenants = await load(listAllTenantIds());
 
   return (
     <div>
@@ -19,7 +18,15 @@ export default async function ExplorerPage({
         title="Relationship Explorer"
         description={'"Who has viewer on document:roadmap?" / "What can user:alice access?" — plus manual grant/revoke.'}
       />
-      <RelationshipExplorer tenantIds={tenants.items} initialTenantId={initialTenantId} />
+      {tenants.ok ? (
+        <RelationshipExplorer tenantIds={tenants.data} initialTenantId={initialTenantId} />
+      ) : (
+        <LoadError
+          title="Couldn't load tenants"
+          result={tenants}
+          forbidden="You need system#auditor (or higher) to list tenants."
+        />
+      )}
     </div>
   );
 }

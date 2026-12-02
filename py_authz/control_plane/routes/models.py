@@ -1,23 +1,33 @@
 """Model view/sync/dry-run, version history, rollback (CP-6)."""
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query
 
-from py_authz.clients.openfga import OpenFGAClient
+from py_authz.clients.openfga import OpenFGAConnection
 from py_authz.control_plane.auth import (
     CurrentPrincipal,
     require_system_role,
     require_tenant_role,
     require_tenant_role_from_query,
 )
-from py_authz.control_plane.deps import get_model_version_store, get_settings, get_tenant_store
+from py_authz.control_plane.deps import (
+    get_fga_connection,
+    get_model_lifecycle,
+    get_model_version_store,
+    get_tenant_store,
+)
 from py_authz.control_plane.model_versions import ModelVersionStore
+from py_authz.control_plane.responses import (
+    ModelDryRunOut,
+    ModelRollbackOut,
+    ModelSyncOut,
+    ModelVersionList,
+)
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, ModelRollbackRequest
 from py_authz.control_plane.scopes import Scope
-from py_authz.control_plane.settings import ControlPlaneSettings
 from py_authz.core.exceptions import InvalidAuthzRequest, TenantNotFoundError
-from py_authz.core.model_diff import ModelDiffer
-from py_authz.core.model_sync import ModelSync
-from py_authz.modeling.generator import generate_model
+from py_authz.core.model_lifecycle import ModelLifecycle
 
 router = APIRouter(tags=["models"])
 
@@ -38,8 +48,8 @@ def _version_dict(version) -> dict:
     }
 
 
-@router.get("/models", dependencies=[Depends(_require_viewer)])
-async def get_current_model() -> dict:
+@router.get("/models", response_model=dict[str, Any], dependencies=[Depends(_require_viewer)])
+async def get_current_model(lifecycle: ModelLifecycle = Depends(get_model_lifecycle)) -> dict:
     """
     The model currently registered in this process's Python source (see
     the control-plane deployment's `CONTROL_PLANE_MODEL_MODULE` — same
@@ -47,62 +57,43 @@ async def get_current_model() -> dict:
     tenant would upload, not what any particular tenant is running right
     now (see `GET /tenants/{id}` for that).
     """
-    return generate_model()
+    return lifecycle.model_factory()
 
 
-@router.post("/models/sync")
+@router.post("/models/sync", response_model=ModelSyncOut | ModelDryRunOut)
 async def sync_model(
     tenant_id: str,
     dry_run: bool = False,
     principal: CurrentPrincipal = Depends(_require_sync),
     tenant_store=Depends(get_tenant_store),
-    model_version_store: ModelVersionStore = Depends(get_model_version_store),
-    settings: ControlPlaneSettings = Depends(get_settings),
+    lifecycle: ModelLifecycle = Depends(get_model_lifecycle),
+    connection: OpenFGAConnection = Depends(get_fga_connection),
 ) -> dict:
     """
     Diff-and-upload the currently registered model to `tenant_id`'s
-    store (`ModelSync.sync()`, reused unchanged) — or, with
-    `dry_run=true`, only report whether it *would* change anything
-    (mirrors `migrate --dry-run`'s existing preview-then-commit shape).
-    A version is recorded (CP-6) only on an actual, non-dry-run change.
+    store — or, with `dry_run=true`, only report whether it *would*
+    change anything. Goes through the shared `ModelLifecycle` (ARCH3-12):
+    validated, recorded in the model registry, a version recorded on an
+    actual change, and the store's cached decisions purged.
     """
     store_id = await tenant_store.get(tenant_id)
     if store_id is None:
         raise TenantNotFoundError(f"Unknown tenant: {tenant_id}")
 
-    client = OpenFGAClient.for_tenant(api_url=settings.fga_api_url, store_id=store_id)
-    try:
-        new_model = generate_model()
+    client = connection.client(store_id)
+    if dry_run:
+        plan = await lifecycle.plan(client)
+        return {"tenant_id": tenant_id, "dry_run": True, "would_change": plan.would_change}
 
-        if dry_run:
-            current_model = await client.get_latest_model()
-            would_change = not (current_model and ModelDiffer.is_equal(new_model, current_model))
-            return {"tenant_id": tenant_id, "dry_run": True, "would_change": would_change}
-
-        # Captured before sync() uploads anything, so the diff summary
-        # below compares against what was actually live a moment ago —
-        # sync() itself re-fetches this internally to decide whether to
-        # upload, but doesn't hand the comparison back to the caller.
-        previous_model = await client.get_latest_model()
-
-        syncer = ModelSync(client)
-        model_id = await syncer.sync()
-
-        if syncer.last_sync_changed:
-            await model_version_store.record(
-                tenant_id=tenant_id,
-                model_id=model_id,
-                schema_json=new_model,
-                change_summary=ModelDiffer.summarize_diff(previous_model, new_model),
-                created_by=principal.identity.id,
-            )
-
-        return {"tenant_id": tenant_id, "model_id": model_id, "changed": syncer.last_sync_changed}
-    finally:
-        await client.aclose()
+    result = await lifecycle.sync(client, tenant_id=tenant_id, actor=principal.identity.id)
+    return {"tenant_id": tenant_id, "model_id": result.model_id, "changed": result.changed}
 
 
-@router.get("/tenants/{tenant_id}/models/history", dependencies=[Depends(_require_tenant_auditor)])
+@router.get(
+    "/tenants/{tenant_id}/models/history",
+    response_model=ModelVersionList,
+    dependencies=[Depends(_require_tenant_auditor)],
+)
 async def model_history(
     tenant_id: str,
     limit: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
@@ -113,19 +104,20 @@ async def model_history(
     return {"items": [_version_dict(v) for v in versions]}
 
 
-@router.post("/tenants/{tenant_id}/models/rollback")
+@router.post("/tenants/{tenant_id}/models/rollback", response_model=ModelRollbackOut)
 async def rollback_model(
     tenant_id: str,
     body: ModelRollbackRequest,
     principal: CurrentPrincipal = Depends(_require_tenant_admin),
     tenant_store=Depends(get_tenant_store),
     model_version_store: ModelVersionStore = Depends(get_model_version_store),
-    settings: ControlPlaneSettings = Depends(get_settings),
+    lifecycle: ModelLifecycle = Depends(get_model_lifecycle),
+    connection: OpenFGAConnection = Depends(get_fga_connection),
 ) -> dict:
     """
     Re-sync `tenant_id` to a prior `model_versions` row's schema — a
-    *forward* sync to an old schema (`ModelSync.sync(force=True)` with
-    that schema as its `model_factory`), not a magic undo of everything
+    *forward* sync to an old schema (`ModelLifecycle.sync(force=True,
+    model=...)`), not a magic undo of everything
     that happened since. Recorded as its own new `model_versions` row,
     same as any other sync.
     """
@@ -139,22 +131,16 @@ async def rollback_model(
     if store_id is None:
         raise TenantNotFoundError(f"Unknown tenant: {tenant_id}")
 
-    client = OpenFGAClient.for_tenant(api_url=settings.fga_api_url, store_id=store_id)
-    try:
-        previous_model = await client.get_latest_model()
-
-        syncer = ModelSync(client, model_factory=lambda: version.schema_json)
-        model_id = await syncer.sync(force=True)
-
-        diff_summary = ModelDiffer.summarize_diff(previous_model, version.schema_json)
-        await model_version_store.record(
-            tenant_id=tenant_id,
-            model_id=model_id,
-            schema_json=version.schema_json,
-            change_summary=f"rolled back to version {version.id}: {diff_summary}",
-            created_by=principal.identity.id,
-        )
-
-        return {"tenant_id": tenant_id, "model_id": model_id, "rolled_back_to_version": version.id}
-    finally:
-        await client.aclose()
+    result = await lifecycle.sync(
+        connection.client(store_id),
+        tenant_id=tenant_id,
+        force=True,
+        model=version.schema_json,
+        actor=principal.identity.id,
+        change_note=f"rolled back to version {version.id}",
+    )
+    return {
+        "tenant_id": tenant_id,
+        "model_id": result.model_id,
+        "rolled_back_to_version": version.id,
+    }

@@ -3,11 +3,12 @@ import Link from "next/link";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { PageHeader } from "@/components/app/page-header";
 import { TenantModelPanel } from "@/components/app/tenant-model-panel";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { deprovisionTenant, provisionTenant } from "@/lib/actions";
-import { ApiError, apiFetch } from "@/lib/api";
+import { LoadError } from "@/components/app/load-error";
+import { apiFetch } from "@/lib/api";
+import { load } from "@/lib/load";
 import type { ListResponse, ModelVersion, Tenant } from "@/lib/types";
 
 export default async function TenantDetailPage({
@@ -17,24 +18,12 @@ export default async function TenantDetailPage({
 }) {
   const { tenantId } = await params;
 
-  let tenant: Tenant | null = null;
-  let history: ModelVersion[] = [];
-  let accessError: string | null = null;
-
-  try {
-    tenant = await apiFetch<Tenant>(`/api/v1/tenants/${encodeURIComponent(tenantId)}`);
-    const historyResult = await apiFetch<ListResponse<ModelVersion>>(
-      `/api/v1/tenants/${encodeURIComponent(tenantId)}/models/history`,
-    ).catch(() => ({ items: [] }));
-    history = historyResult.items;
-  } catch (error) {
-    accessError =
-      error instanceof ApiError && error.status === 403
-        ? "You need tenant#auditor on this tenant (or system#owner) to view it."
-        : error instanceof ApiError && error.status === 404
-          ? "This tenant doesn't exist."
-          : "Failed to load this tenant.";
-  }
+  const base = `/api/v1/tenants/${encodeURIComponent(tenantId)}`;
+  const [tenantResult, historyResult] = await Promise.all([
+    load(apiFetch<Tenant>(base)),
+    load(apiFetch<ListResponse<ModelVersion>>(`${base}/models/history`)),
+  ]);
+  const tenant = tenantResult.ok ? tenantResult.data : null;
 
   return (
     <div>
@@ -62,11 +51,13 @@ export default async function TenantDetailPage({
         }
       />
 
-      {accessError ? (
-        <Alert variant="destructive">
-          <AlertTitle>Couldn&apos;t load tenant</AlertTitle>
-          <AlertDescription>{accessError}</AlertDescription>
-        </Alert>
+      {!tenantResult.ok ? (
+        <LoadError
+          title="Couldn't load tenant"
+          result={tenantResult}
+          forbidden="You need tenant#auditor on this tenant (or system#owner) to view it."
+          notFound="This tenant doesn't exist."
+        />
       ) : (
         <div className="space-y-6">
           <div className="flex gap-2 text-sm">
@@ -92,7 +83,12 @@ export default async function TenantDetailPage({
               <CardTitle className="text-base">Authorization model</CardTitle>
             </CardHeader>
             <CardContent>
-              <TenantModelPanel tenantId={tenantId} history={history} />
+              {historyResult.ok ? null : (
+                <div className="mb-4">
+                  <LoadError title="Couldn't load model history" result={historyResult} />
+                </div>
+              )}
+              <TenantModelPanel tenantId={tenantId} history={historyResult.ok ? historyResult.data.items : []} />
             </CardContent>
           </Card>
         </div>

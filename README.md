@@ -31,6 +31,8 @@
 - [Synchronous Code (Django, Flask, scripts)](#synchronous-code-django-flask-scripts)
 - [Keycloak JWT Validation](#keycloak-jwt-validation)
 - [Caching](#caching)
+- [More Queries](#more-queries)
+- [Tracing](#tracing)
 - [Multi-Tenancy](#multi-tenancy)
 - [Control-Plane API](#control-plane-api)
 - [CLI](#cli)
@@ -52,11 +54,13 @@
 - **Pluggable storage** — PostgreSQL and Redis backends for the tenant store and model registry.
 - **Multi-tenant** — `MultiTenantAuthz` resolves tenants to OpenFGA stores and can auto-provision new tenants atomically.
 - **FastAPI adapter** — `require_dependency` (Depends-style) and `require_fastapi` (decorator) plus a request-context middleware.
+- **Django, DRF, Flask and ASGI adapters** — a view decorator, a DRF permission class, a Flask decorator and `before_request` check, and a plain ASGI middleware, all with the same 401/403/503/500 behaviour.
 - **Keycloak adapter** — `KeycloakJWTValidator` fetches JWKS and validates RS256 tokens into `Identity` objects.
 - **Audit logging** — optional structured audit trail of every authorization decision.
 - **Retry & resilience** — the OpenFGA HTTP client uses `httpx` with exponential backoff on transient errors.
 - **Strong typing** — full `mypy` coverage and `ruff` (E, F, I, UP, B, C4, SIM, S) enforced in CI.
-- **CLI tooling** — `py-authz generate-model` and `py-authz sync` for CI pipelines.
+- **CLI tooling** — `py-authz generate-model` (JSON or DSL), `sync`, `diff`, `check`
+  and `test` (OpenFGA model-test YAML) for CI pipelines.
 - **Control-plane API + web UI** — optional FastAPI service (`py_authz.control_plane`) for operating a deployment over HTTP: tenant CRUD, model sync/rollback, migrations, audit querying, service accounts, and a dogfooded operator RBAC model — plus a Next.js frontend (`control-panel/`) on top of it.
 
 ---
@@ -144,6 +148,12 @@ pip install "py-authz[cli]"
 
 # Prometheus exporter for the built-in metrics (py_authz.core.prometheus)
 pip install "py-authz[prometheus]"
+
+# OpenTelemetry spans + trace propagation to OpenFGA (bring your own SDK)
+pip install "py-authz[otel]"
+
+# Django / Django REST framework / Flask adapters (not in `[all]`)
+pip install "py-authz[django]"   # or [drf], [flask]
 
 # Everything
 pip install "py-authz[all]"
@@ -242,6 +252,42 @@ Push the model to OpenFGA when it changes:
 new_model_id = await authz.sync_model()
 ```
 
+### Conditions (ABAC)
+
+`subjects=` also takes public wildcards (`"user:*"`), usersets
+(`"team#member"`) and conditional subjects. A `Condition` is an OpenFGA
+condition: a CEL expression with typed parameters. Values fixed at grant
+time go on the tuple, and the rest come from each check's `context`:
+
+```python
+from py_authz.modeling import Condition, Relation, ResourceModel
+
+non_expired = Condition(
+    "non_expired",
+    "current_time < grant_time + grant_duration",
+    {"current_time": "timestamp", "grant_time": "timestamp", "grant_duration": "duration"},
+)
+
+
+class Document(ResourceModel):
+    type = "document"
+    viewer = Relation("viewer", subjects=["user", "user:*", "team#member", non_expired.on("user")])
+
+
+await authz.grant(
+    alice,
+    "viewer",
+    doc,
+    condition=non_expired.ref(grant_time="2026-12-02T09:00:00Z", grant_duration="24h"),
+)
+await authz.can(Document.viewer, alice, doc, context={"current_time": now.isoformat()})
+```
+
+`ContextualTuple(..., condition=...)` does the same for per-request tuples.
+Checks that carry `context` bypass the decision cache. The in-memory testkit
+can't run CEL, so give it a Python stand-in:
+`make_fake_authz(condition_evaluators={"non_expired": lambda ctx: ...})`.
+
 ---
 
 ## FastAPI Integration
@@ -308,6 +354,64 @@ authz.close()  # at shutdown (or use `with SyncAuthz(...)`)
 
 Every `Authz` coroutine method is available as a blocking method of the same name, and the object is safe to share across threads. The `@authorize` decorator's sync path uses the same mechanism automatically.
 
+### Framework adapters
+
+They all respond the same way:
+- **403** when the check is denied.
+- **401** when there's no identity.
+- **503** when OpenFGA is unreachable, or the request goes through with `fail_open=True`.
+- **500** when OpenFGA rejects the check, for example because of an unknown relation. This one never fails open.
+
+`authz` can also be a callable that returns one per request, which is how multi-tenant apps use them.
+
+```python
+# Django (`py-authz[django]`). Identity: request.identity, else user:<request.user.pk>
+from py_authz.adapters.django import require_django
+
+
+@require_django(authz, Document.viewer, resource_getter=lambda request, doc_id: Document(id=doc_id))
+def document_detail(request, doc_id): ...
+
+
+# Django REST framework (`py-authz[drf]`): checks each object DRF loads
+from py_authz.adapters.drf import authz_permission
+
+
+class DocumentViewSet(ModelViewSet):
+    permission_classes = [
+        IsAuthenticated,
+        authz_permission(authz, Document.viewer, resource_getter=lambda d: Document(id=d.pk)),
+    ]
+
+
+# Flask (`py-authz[flask]`). Identity: flask.g.identity
+from py_authz.adapters.flask import flask_check, require_flask
+
+
+@app.get("/documents/<doc_id>")
+@require_flask(authz, Document.viewer, resource_getter=lambda request, doc_id: Document(id=doc_id))
+def document(doc_id): ...
+
+
+@bp.before_request
+def guard():
+    flask_check(authz, "member", Workspace(id=request.view_args["workspace_id"]))
+
+
+# Any ASGI app (Starlette, Litestar, Quart). Takes the *async* Authz.
+# Identity: scope["state"]["identity"]
+from py_authz.adapters.asgi import AuthzMiddleware
+
+
+def rule(scope):  # -> (relation, resource), or None to skip the check
+    if scope["path"].startswith("/documents/"):
+        return Document.viewer, Document(id=scope["path"].rsplit("/", 1)[-1])
+    return None
+
+
+app = AuthzMiddleware(app, async_authz, rule)
+```
+
 ---
 
 ## Keycloak JWT Validation
@@ -349,6 +453,61 @@ opaque (each field is length-prefixed so values containing separators can't
 collide; see `AuthzRequest.cache_key()`): don't parse it. To drop every entry
 for one user, build the prefix with `AuthzRequest.identity_prefix(user_id)`.
 
+Tuples written by another system bypass `grant`/`revoke`, so nothing
+invalidates them. Poll OpenFGA's change log to catch up:
+
+```python
+token = None
+while True:
+    token = await authz.invalidate_from_changes(token)  # drops affected entries
+    await asyncio.sleep(10)
+```
+
+---
+
+## More Queries
+
+```python
+from py_authz.core.types import Consistency
+
+# Read-after-write: skip OpenFGA's and py-authz's caches for this check.
+await authz.grant(alice, "editor", doc)
+await authz.can("editor", alice, doc, consistency=Consistency.HIGHER_CONSISTENCY)
+
+# Many checks at once: cache first, then OpenFGA's /batch-check (1.8+;
+# falls back to concurrent /check on older servers). Results in input order.
+results = await authz.bulk_enforce([("viewer", alice, doc1), ("viewer", bob, doc2)])
+
+# Who can view this? Follows the model (unions, parents, usersets).
+await authz.list_users(Document.viewer, doc)  # ["user:alice", "user:*"]
+await authz.list_users("viewer", doc, ["group#member"])  # ["group:eng#member"]
+
+# Debug a model: one level of the userset tree; raw change log.
+await authz.expand("viewer", doc)
+await authz.read_changes(type="document", page_size=100)
+```
+
+A client-wide default: `OpenFGAConnection(url, consistency=Consistency.HIGHER_CONSISTENCY)`.
+
+---
+
+## Tracing
+
+With `py-authz[otel]` installed and an OpenTelemetry SDK configured in your
+app, py-authz emits spans and sends W3C `traceparent` to OpenFGA, so
+OpenFGA's own spans join the same trace. Without an SDK it costs nothing.
+
+| Span | Attributes |
+| ---- | ---------- |
+| `py_authz.enforce` | relation, object type, tenant id, `cache_hit`, `allowed` |
+| `py_authz.bulk_enforce`, `py_authz.list_objects` | batch size / result count |
+| `py_authz.cache.get`, `py_authz.cache.set` | `cache_hit` |
+| `OpenFGA POST /stores/{store_id}/check` (client) | method, route, server, store id, status, retries |
+
+User and object ids are never span attributes. A denial is a normal
+result, not an error status. For server spans in the control plane, set
+`CONTROL_PLANE_OTEL=true` and install `opentelemetry-instrumentation-fastapi`.
+
 ---
 
 ## Multi-Tenancy
@@ -357,20 +516,29 @@ for one user, build the prefix with `AuthzRequest.identity_prefix(user_id)`.
 
 ```python
 from py_authz import MultiTenantAuthz
+from py_authz.clients.openfga import OpenFGAConnection
+from py_authz.clients.openfga_auth import OpenFGACredentials
 from py_authz.core.tenant_resolver import StoreBackedResolver
-from py_authz.storage.postgres import PostgresTenantStore
+from py_authz.storage.postgres import PostgresModelRegistry, PostgresTenantStore
 
 tenant_store = PostgresTenantStore(dsn=os.environ["TENANT_STORE_CONN"])
+model_registry = PostgresModelRegistry(dsn=os.environ["TENANT_STORE_CONN"])
 await tenant_store.connect()
+await model_registry.connect()
+
+# One HTTP pool and one set of credentials for every tenant's store.
+connection = OpenFGAConnection(
+    os.environ["FGA_API_URL"],
+    auth=OpenFGACredentials.from_env("FGA_").build_auth(),  # None if unauthenticated
+)
 
 mt = MultiTenantAuthz(
-    api_url=os.environ["FGA_API_URL"],
-    # None: each tenant's store evaluates against its own latest model.
-    # A non-None id would be sent for every tenant, but model ids are
-    # per store, so leave this None for multi-tenant use.
-    model_id=None,
+    connection=connection,
     # Resolvers expose `.resolve()`; stores expose `.get()`. Wrap the store.
     tenant_resolver=StoreBackedResolver(tenant_store),
+    # Optional: pin each tenant to the model id its last sync recorded,
+    # instead of "latest in the store" (refreshed every 60 s).
+    model_registry=model_registry,
     tenant_manager=my_manager,  # optional auto-provisioning
 )
 
@@ -378,13 +546,17 @@ authz = await mt.for_tenant("acme-corp")
 await authz.enforce("editor", alice, roadmap)
 ```
 
+`api_url=` still works in place of `connection=` (the instance then owns
+its connection). `model_id=` is deprecated: model ids are per store, so
+one id can't fit every tenant; use `model_registry=` instead.
+
 Apply model migrations across every tenant:
 
 ```python
 from py_authz.core.migrations_manager import MigrationManager
 
 manager = MigrationManager(
-    api_url=os.environ["FGA_API_URL"],
+    connection=connection,  # or api_url=...
     tenant_store=my_tenant_store,  # e.g. PostgresTenantStore
     model_registry=my_model_registry,  # e.g. PostgresModelRegistry
 )
@@ -445,6 +617,19 @@ Installed as the `py-authz` script (requires the `cli` extra). Run `py-authz
 ```bash
 # Generate the OpenFGA schema from your registered models
 py-authz generate-model --module myapp.authz.models --output model.json
+# ...or as OpenFGA DSL, for review
+py-authz generate-model --module myapp.authz.models --format dsl
+
+# Preview what a sync would change (--exit-code: exit 1 if it would)
+py-authz diff --module myapp.authz.models --store-id $STORE_ID --exit-code
+
+# Assert the model in CI with `fga model test` YAML files. Without
+# --api-url/FGA_API_URL the in-memory testkit runs them (no conditions);
+# with it, each test gets an ephemeral store on that OpenFGA.
+py-authz test --module myapp.authz.models tests/authz/*.fga.yaml
+
+# One-off check against the live store
+py-authz check user:anne viewer document:roadmap --context '{"now": "2026-12-02T00:00:00Z"}'
 
 # Diff + sync to a running OpenFGA instance
 py-authz sync --module myapp.authz.models --api-url http://localhost:8082 --store-id $STORE_ID
@@ -460,12 +645,17 @@ py-authz migrate --backend postgres --tenant acme-corp --api-url http://localhos
 # `db status --check` exits 1 while any are pending
 py-authz db migrate --dsn $POSTGRES_DSN
 py-authz db status --dsn $POSTGRES_DSN --check
+
+# Audit retention: delete rows older than 90 days in short batches
+# (count first; a real purge asks to confirm, or needs --yes in CI/cron)
+py-authz audit purge --older-than 90d --dry-run
+py-authz audit purge --older-than 90d --yes
 ```
 
 Every command accepts its config either as a CLI flag or via an environment
 variable (a flag always wins) — `--store-id`/`FGA_STORE_ID`,
 `--api-url`/`FGA_API_URL`, `--model-id`/`FGA_MODEL_ID`, `migrate
---conn`/`TENANT_STORE_CONN`, and `db --dsn`/`POSTGRES_DSN`. See `py-authz <command> --help` for the exact
+--conn`/`TENANT_STORE_CONN`, and `db`/`audit --dsn`/`POSTGRES_DSN`. See `py-authz <command> --help` for the exact
 list per command.
 
 ---

@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "gen:types": "openapi-typescript openapi.json -o src/lib/api-schema.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
@@ -25,11 +26,12 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
+    "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "openapi-typescript": "7.13.0",
     "shadcn": "^4.23.0",
     "tailwindcss": "^4",
     "typescript": "^5",
@@ -37,6 +39,6 @@
   },
   "packageManager": "pnpm@11.6.0",
   "engines": {
-    "node": ">=20.9"
+    "node": ">=22"
   }
 }

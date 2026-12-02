@@ -614,3 +614,29 @@ async def test_contextual_wildcard_tuple_grants_every_user_of_the_type():
     assert await client.check("user:a", "viewer", "doc:x") is False
     # Only users of the wildcard's type match.
     assert await client.check("bot:a", "viewer", "doc:x", contextual_tuples=wildcard) is False
+
+
+@pytest.mark.asyncio
+async def test_list_users_follows_inheritance_and_filters_types(doc_registry):
+    """DX3-19: the fake's ListUsers evaluates `check` per known subject."""
+    reg, Document = doc_registry
+    authz = make_fake_authz(model_registry=reg)
+    await authz.grant(Identity(id="user:alice"), "owner", Document(id="d1"))
+    await authz.grant(Identity(id="user:bob"), "viewer", Document(id="d2"))
+    client = authz._engine.fga_client
+    await client.write_tuples(
+        [{"user": "team:eng#member", "relation": "viewer", "object": "document:d1"}]
+    )
+
+    assert await authz.list_users("viewer", Document(id="d1")) == ["user:alice"]
+    assert await authz.list_users("viewer", Document(id="d1"), ["team#member"]) == [
+        "team:eng#member"
+    ]
+    extra = [ContextualTuple("user:carol", "editor", "document:d1")]
+    assert await authz.list_users("viewer", Document(id="d1"), contextual_tuples=extra) == [
+        "user:alice",
+        "user:carol",
+    ]
+    strict = InMemoryFGAClient(model_registry=reg, strict=True)
+    with pytest.raises(Exception, match="relation"):
+        await strict.list_users("document:d1", "nope", ["user"])

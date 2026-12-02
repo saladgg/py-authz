@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, Response
 
 from py_authz.control_plane.auth import require_system_role
 from py_authz.control_plane.deps import get_metrics, get_readiness_checks
+from py_authz.control_plane.responses import LivenessOut, MetricsOut, ReadinessOut
 from py_authz.control_plane.scopes import Scope
 
 logger = logging.getLogger("py_authz.control_plane.health")
@@ -23,11 +24,14 @@ CHECK_TIMEOUT_SECONDS = 1.0
 #: credential to present.
 health_router = APIRouter(tags=["health"])
 
+#: `/readyz` answers 503 with the same body when a dependency is down.
+_READINESS_RESPONSES: dict[int | str, dict] = {503: {"model": ReadinessOut}}
+
 #: Mounted under `/api/v1` like every other authenticated route.
 router = APIRouter(tags=["health"])
 
 
-@health_router.get("/livez")
+@health_router.get("/livez", response_model=LivenessOut)
 async def livez() -> dict:
     """Liveness: the process is up and serving. Checks no dependencies —
     a dependency outage should take the instance out of rotation
@@ -54,7 +58,7 @@ async def _readiness(checks: dict) -> JSONResponse:
     )
 
 
-@health_router.get("/readyz")
+@health_router.get("/readyz", response_model=ReadinessOut, responses=_READINESS_RESPONSES)
 async def readyz(checks: dict = Depends(get_readiness_checks)) -> JSONResponse:
     """
     Readiness (REL3-7): Postgres, Redis (when configured) and OpenFGA —
@@ -73,7 +77,7 @@ async def readyz(checks: dict = Depends(get_readiness_checks)) -> JSONResponse:
     return await _readiness(checks)
 
 
-@health_router.get("/health")
+@health_router.get("/health", response_model=ReadinessOut, responses=_READINESS_RESPONSES)
 async def health(checks: dict = Depends(get_readiness_checks)) -> JSONResponse:
     """Backwards-compatible alias of `/readyz` — note it now returns 503
     (not 200 with a "degraded" body) when a dependency is down."""
@@ -81,7 +85,9 @@ async def health(checks: dict = Depends(get_readiness_checks)) -> JSONResponse:
 
 
 @router.get(
-    "/metrics", dependencies=[Depends(require_system_role("auditor", scope=Scope.METRICS_READ))]
+    "/metrics",
+    response_model=MetricsOut,
+    dependencies=[Depends(require_system_role("auditor", scope=Scope.METRICS_READ))],
 )
 async def get_metrics_endpoint(metrics=Depends(get_metrics)) -> dict:
     """

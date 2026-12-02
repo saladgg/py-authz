@@ -67,9 +67,11 @@ postgres = [
   "asyncpg>=0.31.0"
 ]
 
-# Kept for backwards compatibility with existing install instructions —
-# `anyio` is now a core dependency, so this extra adds nothing new.
-cli = []
+# `anyio` (all most commands need) is a core dependency; PyYAML reads
+# `py-authz test` model-test files (DX3-21).
+cli = [
+  "pyyaml>=6.0",
+]
 
 keycloak = [
   # Upper-bounded at <3 (see SEC2-10): PyJWT does JWT/JWKS signature
@@ -85,13 +87,29 @@ keycloak = [
   "pyjwt[crypto]>=2.15.0,<3"
 ]
 
+# Framework adapters for synchronous apps (DX3-18), on top of `SyncAuthz`:
+# `py_authz.adapters.django`, `.drf` and `.flask`. The ASGI middleware
+# (`py_authz.adapters.asgi`) needs no extra.
+django = [
+  "django>=4.2",
+]
+
+drf = [
+  "py-authz[django]",
+  "djangorestframework>=3.15",
+]
+
+flask = [
+  "flask>=3.0",
+]
+
 # Optional Prometheus exporter (REL3-24): `py_authz.core.prometheus`.
 prometheus = [
   "prometheus-client>=0.21.0"
 ]
 
 all = [
-  "py-authz[fastapi,redis,postgres,keycloak,prometheus]",
+  "py-authz[fastapi,redis,postgres,keycloak,prometheus,otel,cli]",
 ]
 
 control-plane = [
@@ -108,15 +126,24 @@ control-plane = [
   "argon2-cffi>=23.1.0",
 ]
 
+# Optional OpenTelemetry tracing (DX3-20): spans from `AuthzEngine` and
+# `OpenFGAClient`, plus W3C `traceparent` on OpenFGA requests. Only the
+# API: the host application installs and configures the SDK/exporter.
+otel = [
+  "opentelemetry-api>=1.30",
+]
+
 # Local-development-only groups (`uv sync --group dev`). Never published.
 [dependency-groups]
 
 test = [
-  "py-authz[all,control-plane]",
+  "py-authz[all,control-plane,drf,flask]",
   "pytest>=9.1.1",
   "pytest-cov>=7.1.0",
   "pytest-asyncio>=1.4.0",
   "Faker>=40.37.0",
+  # In-memory span exporter for the DX3-20 tracing tests.
+  "opentelemetry-sdk>=1.30",
 ]
 
 

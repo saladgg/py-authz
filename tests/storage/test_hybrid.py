@@ -22,6 +22,9 @@ class InMemoryPg:
         ids = sorted(self._data.keys())[offset:]
         return ids[:limit] if limit is not None else ids
 
+    async def count_tenants(self):
+        return len(self._data)
+
 
 class InMemoryRedis:
     """
@@ -274,3 +277,13 @@ async def test_delete_succeeds_when_redis_delete_raises():
     await store.delete("t1")  # must not raise
 
     assert await pg.get("t1") is None
+
+
+@pytest.mark.asyncio
+async def test_count_tenants_delegates_to_postgres():
+    pg = InMemoryPg()
+    await pg.set("t1", "store-1")
+
+    store = HybridTenantStore(pg_store=pg, redis_store=InMemoryRedis())
+
+    assert await store.count_tenants() == 1

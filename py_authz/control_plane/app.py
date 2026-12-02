@@ -14,6 +14,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
+import asyncpg
 from fastapi import FastAPI
 
 from py_authz.adapters.oidc import OIDCJWTValidator
@@ -22,7 +23,7 @@ from py_authz.audit.batching import BatchingAuditLogger
 from py_authz.audit.postgres import PostgresAuditLogger, PostgresAuditQuery
 from py_authz.cache.memory import InMemoryCache
 from py_authz.cache.redis import RedisCache
-from py_authz.clients.openfga import OpenFGAClient
+from py_authz.clients.openfga import OpenFGAClient, OpenFGAConnection
 from py_authz.control_plane import rbac_model
 from py_authz.control_plane.bootstrap import BreakGlassBootstrapper
 from py_authz.control_plane.errors import authz_error_handler
@@ -44,12 +45,12 @@ from py_authz.control_plane.routes import tuples as tuples_routes
 from py_authz.control_plane.service_accounts import ServiceAccountStore
 from py_authz.control_plane.settings import ControlPlaneSettings
 from py_authz.core.enforcement import AuthzEngine
-from py_authz.core.exceptions import AuthzError
+from py_authz.core.exceptions import AuthzError, ConfigurationError
 from py_authz.core.locks import InProcessLockManager, RedisLockManager
 from py_authz.core.logging import setup_logging
 from py_authz.core.metrics import Metrics
 from py_authz.core.migrations_manager import MigrationManager
-from py_authz.core.model_sync import ModelSync
+from py_authz.core.model_lifecycle import ModelLifecycle
 from py_authz.core.tenant_manager import TenantManager
 from py_authz.core.tenant_resolver import StoreBackedResolver
 from py_authz.storage.postgres import PostgresModelRegistry, PostgresTenantStore
@@ -118,22 +119,27 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
                 ", ".join(pending),
             )
 
-    pool = {
-        "pool_min_size": settings.postgres_pool_min_size,
-        "pool_max_size": settings.postgres_pool_max_size,
-    }
-    app.state.tenant_store = PostgresTenantStore(settings.postgres_dsn, **pool)
-    app.state.model_registry = PostgresModelRegistry(settings.postgres_dsn, **pool)
-    app.state.audit_query = PostgresAuditQuery(settings.postgres_dsn, **pool)
-    app.state.service_account_store = ServiceAccountStore(settings.postgres_dsn, **pool)
-    app.state.operator_store = OperatorStore(
+    # REL3-14: one pool for every store (it used to be one pool per store,
+    # eight in all), sized by CONTROL_PLANE_PG_POOL_MIN_SIZE/MAX_SIZE.
+    pg_pool = await asyncpg.create_pool(
         settings.postgres_dsn,
-        login_interval=settings.operator_login_interval,
-        pool_min_size=settings.postgres_pool_min_size,
-        pool_max_size=settings.postgres_pool_max_size,
+        min_size=settings.postgres_pool_min_size,
+        max_size=settings.postgres_pool_max_size,
+        command_timeout=5.0,
     )
-    app.state.model_version_store = ModelVersionStore(settings.postgres_dsn, **pool)
-    app.state.job_store = JobStore(settings.postgres_dsn, **pool)
+    stack.push_async_callback(pg_pool.close)
+    app.state._pg_pool = pg_pool
+
+    dsn = settings.postgres_dsn
+    app.state.tenant_store = PostgresTenantStore(dsn, pool=pg_pool)
+    app.state.model_registry = PostgresModelRegistry(dsn, pool=pg_pool)
+    app.state.audit_query = PostgresAuditQuery(dsn, pool=pg_pool)
+    app.state.service_account_store = ServiceAccountStore(dsn, pool=pg_pool)
+    app.state.operator_store = OperatorStore(
+        dsn, pool=pg_pool, login_interval=settings.operator_login_interval
+    )
+    app.state.model_version_store = ModelVersionStore(dsn, pool=pg_pool)
+    app.state.job_store = JobStore(dsn, pool=pg_pool)
     for name in _STORE_STATE_NAMES:
         store = getattr(app.state, name)
         await store.connect()
@@ -141,7 +147,7 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
 
     # Batched (REL3-16): `log()` only enqueues; a worker COPYs batches.
     audit_logger = BatchingAuditLogger(
-        PostgresAuditLogger(settings.postgres_dsn, **pool), metrics=app.state.metrics
+        PostgresAuditLogger(dsn, pool=pg_pool), metrics=app.state.metrics
     )
     await audit_logger.connect()
     # Registered before every audit-producing engine below, so it closes
@@ -167,6 +173,28 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
     if app.state._redis_client is not None:
         stack.push_async_callback(app.state._redis_client.aclose)
 
+    app.state.redis_cache = (
+        RedisCache(client=app.state._redis_client) if app.state._redis_client is not None else None
+    )
+
+    # One connection (pool, credentials, timeouts, retries) per OpenFGA
+    # server, shared by every tenant (ARCH3-11, SEC3-5).
+    fga_connection = OpenFGAConnection(
+        settings.fga_api_url, auth=settings.fga_credentials.build_auth()
+    )
+    stack.push_async_callback(fga_connection.aclose)
+    app.state.fga_connection = fga_connection
+
+    # The single model-sync path (ARCH3-12): validated, recorded in the
+    # model registry and version history, and the store's cached
+    # decisions purged on change — for provisioning, `/models/sync`,
+    # rollback and migrations alike.
+    app.state.model_lifecycle = ModelLifecycle(
+        model_registry=app.state.model_registry,
+        version_store=app.state.model_version_store,
+        cache=app.state.redis_cache,
+    )
+
     # REL3-2: provisioning was unlocked here, so a double-clicked "Create
     # tenant" (or two replicas) created two OpenFGA stores and orphaned
     # one. Redis-backed when configured (coordinates across replicas),
@@ -177,18 +205,15 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         else InProcessLockManager()
     )
     app.state.tenant_manager = TenantManager(
-        api_url=settings.fga_api_url,
+        connection=fga_connection,
         tenant_store=app.state.tenant_store,
         lock_manager=lock_manager,
+        model_lifecycle=app.state.model_lifecycle,
     )
     app.state.migration_manager = MigrationManager(
-        api_url=settings.fga_api_url,
+        connection=fga_connection,
         tenant_store=app.state.tenant_store,
-        model_registry=app.state.model_registry,
-    )
-
-    app.state.redis_cache = (
-        RedisCache(client=app.state._redis_client) if app.state._redis_client is not None else None
+        model_lifecycle=app.state.model_lifecycle,
     )
 
     # CP-16: service-account auth lockout. Redis-backed (shared across
@@ -208,8 +233,7 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         app.state.service_account_rate_limiter = InMemoryRateLimiter(rate_limit_policy)
 
     app.state.multi_tenant_authz = MultiTenantAuthz(
-        api_url=settings.fga_api_url,
-        model_id=None,
+        connection=fga_connection,
         tenant_resolver=StoreBackedResolver(app.state.tenant_store),
         # Explicit provisioning only (`POST /tenants`/`.../provision`,
         # CP-4) — a management API must never silently create a tenant's
@@ -226,14 +250,11 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
 
     # The dogfooded RBAC store — its own dedicated OpenFGA store, never
     # mixed with any tenant's (see rbac_model.py's module docstring).
-    rbac_fga_client = OpenFGAClient.for_tenant(
-        api_url=settings.rbac_fga_api_url,
-        store_id=settings.rbac_fga_store_id,
-        model_id=settings.rbac_fga_model_id,
-    )
-    stack.push_async_callback(rbac_fga_client.aclose)
-    rbac_syncer = ModelSync(rbac_fga_client, model_factory=rbac_model.generate_rbac_model)
-    rbac_fga_client.model_id = await rbac_syncer.sync()
+    rbac_connection = _rbac_connection(settings, fga_connection)
+    if rbac_connection is not fga_connection:
+        stack.push_async_callback(rbac_connection.aclose)
+    rbac_fga_client = rbac_connection.client(settings.rbac_fga_store_id, settings.rbac_fga_model_id)
+    await ModelLifecycle(model_factory=rbac_model.generate_rbac_model).sync(rbac_fga_client)
 
     # REL3-19: a short-TTL decision cache. Every request runs at least one
     # role check, and `/auth/me` up to five. Writes drop the principal's
@@ -269,6 +290,35 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         expected_typ=settings.oidc_expected_typ,
         allowed_azp=settings.oidc_allowed_azp,
     )
+
+
+def _rbac_connection(
+    settings: ControlPlaneSettings, fga_connection: OpenFGAConnection
+) -> OpenFGAConnection:
+    """
+    The connection for the RBAC store: the product one when both URL and
+    credentials match, else its own.
+
+    SEC3-5: an RBAC store on the product's unauthenticated OpenFGA can be
+    rewritten by anything that can reach that server (every product
+    service): `ListStores` finds it, one write makes the caller
+    `system#owner`. Warn loudly unless explicitly allowed.
+    """
+    credentials = settings.effective_rbac_fga_credentials()
+    shared_unauthenticated = settings.rbac_shares_product_fga and not credentials.configured
+    if shared_unauthenticated and not settings.allow_shared_unauthenticated_fga:
+        logger.warning(
+            "SECURITY: the control-plane RBAC store shares the product's OpenFGA "
+            "server (%s) with no OpenFGA authentication. Any service that can reach "
+            "OpenFGA can grant itself system#owner. Run the RBAC store on a separate, "
+            "authenticated OpenFGA (CONTROL_PLANE_FGA_API_URL + CONTROL_PLANE_FGA_API_TOKEN "
+            "or client credentials), or set CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA="
+            "true for local development.",
+            settings.fga_api_url,
+        )
+    if settings.rbac_shares_product_fga and credentials == settings.fga_credentials:
+        return fga_connection
+    return OpenFGAConnection(settings.rbac_fga_api_url, auth=credentials.build_auth())
 
 
 def _wire_readiness_checks(
@@ -355,4 +405,23 @@ def create_app(settings: ControlPlaneSettings | None = None) -> FastAPI:
     for router in API_ROUTERS:
         app.include_router(router, prefix=API_PREFIX)
 
+    if settings.otel_instrument:
+        _instrument_otel(app)
+
     return app
+
+
+def _instrument_otel(app: FastAPI) -> None:
+    """DX3-20: OpenTelemetry server spans for every route. Fails loudly
+    when asked for but not installed, instead of silently not tracing."""
+    try:
+        from opentelemetry.instrumentation.fastapi import (  # type: ignore[import-not-found]
+            FastAPIInstrumentor,
+        )
+    except ImportError as exc:
+        raise ConfigurationError(
+            "CONTROL_PLANE_OTEL=true needs opentelemetry-instrumentation-fastapi "
+            "(pip install opentelemetry-instrumentation-fastapi) and an OTel SDK"
+        ) from exc
+    # Probes and the scrape endpoint would only add noise.
+    FastAPIInstrumentor.instrument_app(app, excluded_urls="livez,readyz,health,metrics")

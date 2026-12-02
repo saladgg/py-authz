@@ -55,27 +55,52 @@ class RecordingAuditLogger:
         self.events.append(event)
 
 
+class FakeConnection:
+    """`OpenFGAConnection` stand-in. Its clients record `aclose()` (which
+    real views ignore) so tests can see that `Authz.aclose()` ran."""
+
+    def __init__(self, api_url, **kwargs):
+        self.api_url = api_url
+        self.closed = False
+
+    def client(self, store_id=None, model_id=None):
+        return FakeFGAClient(api_url=self.api_url, store_id=store_id, model_id=model_id)
+
+    async def aclose(self):
+        self.closed = True
+
+
 @pytest.fixture(autouse=True)
 def patch_fga_client(monkeypatch):
     FakeFGAClient.instances = []
-    monkeypatch.setattr(api_module, "OpenFGAClient", FakeFGAClient)
+    monkeypatch.setattr(api_module, "OpenFGAConnection", FakeConnection)
 
 
 @pytest.mark.asyncio
 async def test_for_tenant_resolves_and_builds_authz():
     resolver = FakeResolver({"t1": "store-1"})
 
-    mt = MultiTenantAuthz(
-        api_url="http://fake",
-        model_id="model-1",
-        tenant_resolver=resolver,
-    )
+    mt = MultiTenantAuthz(api_url="http://fake", tenant_resolver=resolver)
 
     authz = await mt.for_tenant("t1")
 
     assert authz is not None
     assert resolver.calls == ["t1"]
     assert FakeFGAClient.instances[0].store_id == "store-1"
+    assert FakeFGAClient.instances[0].model_id is None  # store's latest model
+
+
+@pytest.mark.asyncio
+async def test_global_model_id_is_deprecated_but_still_applied():
+    """ARCH3-13: one model id can't be right for every store."""
+    with pytest.warns(DeprecationWarning, match="model_registry"):
+        mt = MultiTenantAuthz(
+            api_url="http://fake", model_id="model-1", tenant_resolver=FakeResolver({"t1": "s1"})
+        )
+
+    await mt.for_tenant("t1")
+
+    assert FakeFGAClient.instances[0].model_id == "model-1"
 
 
 @pytest.mark.asyncio
@@ -499,3 +524,166 @@ async def test_for_tenant_waiter_reuses_the_instance_resolved_while_it_waited_fo
     assert first is second
     assert resolver.calls == ["t1"]
     assert len(FakeFGAClient.instances) == 1
+
+
+# ----------------------------------------------------------------------
+# ARCH3-11: one shared connection; eviction never closes it
+# ----------------------------------------------------------------------
+
+
+def test_requires_a_connection_or_an_api_url():
+    from py_authz.core.exceptions import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="connection or an api_url"):
+        MultiTenantAuthz(tenant_resolver=FakeResolver({}))
+
+
+@pytest.mark.asyncio
+async def test_aclose_closes_only_a_connection_it_opened():
+    own = MultiTenantAuthz(api_url="http://fake", tenant_resolver=FakeResolver({}))
+    await own.aclose()
+    assert own.connection.closed is True
+
+    shared = FakeConnection("http://shared")
+    borrowed = MultiTenantAuthz(connection=shared, tenant_resolver=FakeResolver({"t1": "s1"}))
+    await borrowed.for_tenant("t1")
+    await borrowed.aclose()
+    assert shared.closed is False
+    assert FakeFGAClient.instances[0].api_url == "http://shared"
+
+
+@pytest.mark.asyncio
+async def test_evicted_tenant_still_held_by_a_request_keeps_working():
+    """The REPRODUCED ARCH3-11 bug, against the real client and
+    connection: with `max_cached_tenants=1`, fetch `a`, fetch `b` (evicts
+    `a`), then `a.enforce()` raised "client has been closed"."""
+    import httpx
+
+    from py_authz.clients.openfga import OpenFGAConnection
+    from py_authz.core.types import Identity, Resource
+
+    stores_seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        stores_seen.append(request.url.path.split("/")[2])
+        return httpx.Response(200, json={"allowed": True})
+
+    http = httpx.AsyncClient(base_url="http://fga", transport=httpx.MockTransport(handler))
+    async with OpenFGAConnection("http://fga", http_client=http) as connection:
+        mt = MultiTenantAuthz(
+            connection=connection,
+            tenant_resolver=FakeResolver({"a": "store-a", "b": "store-b"}),
+            max_cached_tenants=1,
+        )
+        a = await mt.for_tenant("a")
+        b = await mt.for_tenant("b")
+        await asyncio.sleep(0)  # let a's background eviction run
+
+        user, doc = Identity(id="user:1"), Resource(type="doc", id="1")
+        assert await a.can("viewer", user, doc) is True
+        assert await b.can("viewer", user, doc) is True
+        await mt.aclose()
+        assert http.is_closed is False  # the connection's owner closes it
+
+    assert stores_seen == ["store-a", "store-b"]
+    assert http.is_closed is True
+
+
+# ----------------------------------------------------------------------
+# ARCH3-13: per-tenant model pinning from the model registry
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pins_each_tenant_to_its_registry_model():
+    from py_authz.core.model_registry import InMemoryModelRegistry
+
+    registry = InMemoryModelRegistry()
+    await registry.set("t1", "model-t1")
+    mt = MultiTenantAuthz(
+        api_url="http://fake",
+        tenant_resolver=FakeResolver({"t1": "s1", "t2": "s2"}),
+        model_registry=registry,
+    )
+
+    t1 = await mt.for_tenant("t1")
+    t2 = await mt.for_tenant("t2")
+
+    assert t1._engine.fga_client.model_id == "model-t1"
+    assert t2._engine.fga_client.model_id is None  # unpinned: latest
+
+
+@pytest.mark.asyncio
+async def test_pin_refreshes_after_the_interval_so_replicas_pick_up_migrations():
+    from py_authz.core.model_registry import InMemoryModelRegistry
+
+    registry = InMemoryModelRegistry()
+    await registry.set("t1", "model-1")
+    mt = MultiTenantAuthz(
+        api_url="http://fake",
+        tenant_resolver=FakeResolver({"t1": "s1"}),
+        model_registry=registry,
+        pin_refresh_interval=60,
+    )
+    now = [1000.0]
+    mt._clock = lambda: now[0]
+
+    authz = await mt.for_tenant("t1")
+    await registry.set("t1", "model-2")  # a migration on another replica
+
+    now[0] += 59
+    assert (await mt.for_tenant("t1"))._engine.fga_client.model_id == "model-1"
+
+    now[0] += 1
+    assert await mt.for_tenant("t1") is authz
+    assert authz._engine.fga_client.model_id == "model-2"
+
+
+@pytest.mark.asyncio
+async def test_pin_refresh_failure_keeps_the_current_pin():
+    from py_authz.core.model_registry import InMemoryModelRegistry
+
+    class FlakyRegistry(InMemoryModelRegistry):
+        fail = False
+
+        async def get(self, tenant_id):
+            if self.fail:
+                raise ConnectionError("registry down")
+            return await super().get(tenant_id)
+
+    registry = FlakyRegistry()
+    await registry.set("t1", "model-1")
+    mt = MultiTenantAuthz(
+        api_url="http://fake",
+        tenant_resolver=FakeResolver({"t1": "s1"}),
+        model_registry=registry,
+        pin_refresh_interval=0,
+    )
+
+    authz = await mt.for_tenant("t1")
+    registry.fail = True
+
+    assert await mt.for_tenant("t1") is authz
+    assert authz._engine.fga_client.model_id == "model-1"
+
+
+@pytest.mark.asyncio
+async def test_pin_refresh_disabled_reads_the_pin_only_on_resolution():
+    from py_authz.core.model_registry import InMemoryModelRegistry
+
+    registry = InMemoryModelRegistry()
+    await registry.set("t1", "model-1")
+    mt = MultiTenantAuthz(
+        api_url="http://fake",
+        tenant_resolver=FakeResolver({"t1": "s1"}),
+        model_registry=registry,
+        pin_refresh_interval=None,
+    )
+
+    authz = await mt.for_tenant("t1")
+    await registry.set("t1", "model-2")
+    await mt.for_tenant("t1")
+    assert authz._engine.fga_client.model_id == "model-1"
+
+    await mt.evict("t1")
+    assert (await mt.for_tenant("t1"))._engine.fga_client.model_id == "model-2"

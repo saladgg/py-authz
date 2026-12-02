@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 
 import { DataTable } from "@/components/app/data-table";
@@ -10,7 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { grantTuple, listTuples, revokeTuple } from "@/lib/actions";
+import { grantTuple, revokeTuple } from "@/lib/actions";
+import { listTuples } from "@/lib/client-fetch";
 import type { RelationshipTuple } from "@/lib/types";
 
 export function RelationshipExplorer({ tenantIds, initialTenantId }: { tenantIds: string[]; initialTenantId?: string }) {
@@ -83,9 +84,9 @@ export function RelationshipExplorer({ tenantIds, initialTenantId }: { tenantIds
   return (
     <div className="space-y-6">
       <div className="grid max-w-xs gap-2">
-        <Label>Tenant</Label>
+        <Label htmlFor="explorer-tenant">Tenant</Label>
         <Select value={tenantId} onValueChange={(value) => setTenantId(value ?? "")}>
-          <SelectTrigger>
+          <SelectTrigger id="explorer-tenant">
             <SelectValue placeholder="Choose a tenant" />
           </SelectTrigger>
           <SelectContent>
@@ -175,10 +176,13 @@ function Field({
   onChange: (value: string) => void;
   placeholder: string;
 }) {
+  const id = useId();
   return (
     <div className="grid gap-1">
-      <Label className="text-xs font-medium text-muted-foreground">{label}</Label>
-      <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className="w-44" />
+      <Label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+        {label}
+      </Label>
+      <Input id={id} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className="w-44" />
     </div>
   );
 }

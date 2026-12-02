@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,9 +40,11 @@ export function AuditFilterBar() {
       <Field label="Action" value={action} onChange={setAction} placeholder="viewer" />
       <Field label="Resource" value={resource} onChange={setResource} placeholder="document:roadmap" />
       <div className="grid gap-1">
-        <label className="text-xs font-medium text-muted-foreground">Decision</label>
+        <label htmlFor="audit-decision" className="text-xs font-medium text-muted-foreground">
+          Decision
+        </label>
         <Select value={allowed} onValueChange={(value) => setAllowed(value ?? "any")}>
-          <SelectTrigger className="w-44">
+          <SelectTrigger id="audit-decision" className="w-44">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -70,10 +72,14 @@ function Field({
   onChange: (value: string) => void;
   placeholder: string;
 }) {
+  const id = useId();
   return (
     <div className="grid gap-1">
-      <label className="text-xs font-medium text-muted-foreground">{label}</label>
+      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+        {label}
+      </label>
       <Input
+        id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}

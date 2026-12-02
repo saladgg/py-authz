@@ -29,11 +29,18 @@ class DefaultModelValidator(ModelValidator):
         - every `directly_related_user_types` entry names a defined type,
           and a userset entry (`team#member`) names a relation that type
           defines
+        - a subject's `condition` names one of the model's `conditions`,
+          each of which has an expression (DX3-17)
     """
 
     def validate(self, model: dict):
         if "type_definitions" not in model:
             raise ModelValidationError("Model missing type_definitions")
+
+        conditions = model.get("conditions") or {}
+        for name, condition in conditions.items():
+            if not (condition or {}).get("expression"):
+                raise ModelValidationError(f"Condition {name!r} has no expression")
 
         type_relations: dict[str, dict] = {}
         for t in model["type_definitions"]:
@@ -56,6 +63,7 @@ class DefaultModelValidator(ModelValidator):
 
             metadata = (t.get("metadata") or {}).get("relations") or {}
             self._check_subjects(t["type"], metadata, type_relations)
+            self._check_conditions(t["type"], metadata, conditions)
             for name, rel in relations.items():
                 for ttu in _tuple_to_usersets(rel):
                     self._check_tuple_to_userset(t["type"], name, ttu, metadata, type_relations)
@@ -76,6 +84,17 @@ class DefaultModelValidator(ModelValidator):
                         f"{type_name}#{rel_name} allows subject "
                         f"'{subject_type}#{subject_relation}', but type {subject_type!r} "
                         f"has no relation {subject_relation!r}"
+                    )
+
+    @staticmethod
+    def _check_conditions(type_name: str, metadata: dict, conditions: dict) -> None:
+        for rel_name, rel_meta in metadata.items():
+            for subject in (rel_meta or {}).get("directly_related_user_types") or []:
+                condition = subject.get("condition")
+                if condition and condition not in conditions:
+                    raise ModelValidationError(
+                        f"{type_name}#{rel_name} uses condition {condition!r}, "
+                        "which the model does not define"
                     )
 
     @staticmethod

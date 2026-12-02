@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 const ERROR_MESSAGES: Record<string, string> = {
   state_mismatch: "Login session expired or was tampered with — please try again.",
   missing_callback_params: "The identity provider didn't return the expected response — please try again.",
+  session_expired: "Your session expired — sign in again to continue.",
   token_exchange_failed: "Couldn't complete sign-in with the identity provider — please try again.",
 };
 
@@ -32,7 +33,7 @@ export default async function LoginPage({
         <CardContent className="flex flex-col gap-4">
           {message ? (
             <Alert variant="destructive">
-              <AlertTitle>Couldn&apos;t sign in</AlertTitle>
+              <AlertTitle>{error === "session_expired" ? "Signed out" : "Couldn\u2019t sign in"}</AlertTitle>
               <AlertDescription>{message}</AlertDescription>
             </Alert>
           ) : null}

@@ -1,139 +1,48 @@
 /**
- * TypeScript mirrors of `py_authz/control_plane/routes/*.py`'s response
- * shapes. Kept as one file, hand-written rather than generated — the
- * backend has no OpenAPI-client codegen step yet (it does emit an
- * OpenAPI schema at `/openapi.json` via FastAPI, so generating this file
- * instead is a reasonable follow-up once these shapes need to stay in
- * lockstep more strictly than an admin tool's read-mostly screens do).
+ * Response types for the control-plane API, derived from its OpenAPI
+ * schema (ARCH3-18). `api-schema.ts` is generated — run `pnpm gen:types`
+ * after `make openapi` whenever a route's `response_model` changes; CI
+ * fails if either file is stale. This file only gives the generated
+ * schemas the short names the screens use.
  */
+import type { components } from "./api-schema";
 
-export type Role = "owner" | "admin" | "operator" | "auditor" | "viewer";
+type Schemas = components["schemas"];
+
+export type Role = NonNullable<Schemas["PrincipalOut"]["system_role"]>;
 
 export const ROLE_CHAIN: Role[] = ["owner", "admin", "operator", "auditor", "viewer"];
 
-export interface Principal {
-  id: string;
-  kind: "operator" | "service_account";
-  scopes: string[] | null;
-  system_role: Role | null;
-}
-
-export interface HealthStatus {
-  status: "ok" | "degraded";
-  checks: Record<string, string>;
-}
-
-export interface MetricsSnapshot {
-  counters: Record<string, number>;
-  durations: Record<string, { count: number; sum: number; avg: number }>;
-}
-
-export interface Tenant {
-  tenant_id: string;
-  store_id: string;
-}
-
-export interface ServiceAccount {
-  id: string;
-  name: string;
-  description: string | null;
-  scopes: string[];
-  created_by: string | null;
-  created_at: string;
-  last_used_at: string | null;
-  revoked_at: string | null;
-}
-
-export interface ServiceAccountWithSecret extends ServiceAccount {
-  secret: string;
-}
-
-export interface Operator {
-  id: string;
-  subject: string;
-  email: string | null;
-  created_at: string;
-}
+export type Principal = Schemas["PrincipalOut"];
+export type HealthStatus = Schemas["ReadinessOut"];
+export type MetricsSnapshot = Schemas["MetricsOut"];
+export type Tenant = Schemas["TenantOut"];
+export type TenantList = Schemas["TenantList"];
+export type ServiceAccount = Schemas["ServiceAccountOut"];
+export type ServiceAccountWithSecret = Schemas["ServiceAccountWithSecretOut"];
+export type Operator = Schemas["OperatorOut"];
+export type RoleGrant = Schemas["RoleGrantOut"];
+export type ModelVersion = Schemas["ModelVersionOut"];
+export type ModelSyncResult = Schemas["ModelSyncOut"];
+export type ModelDryRunResult = Schemas["ModelDryRunOut"];
+export type MigrationJob = Schemas["JobOut"];
+export type DryRunResult = Schemas["MigrationDryRunOut"];
+export type AuditLogEntry = Schemas["AuditLogOut"];
+export type AuditLogPage = Schemas["AuditLogPage"];
+export type RelationshipTuple = Schemas["TupleOut"];
+export type TupleReadResult = Schemas["TuplePage"];
+export type CacheStats = Schemas["CacheStatsOut"];
+export type CacheInvalidateResult = Schemas["CacheInvalidateOut"];
+export type RoleChangeResult = Schemas["RoleChangeOut"];
+export type TupleChangeResult = Schemas["TupleChangeOut"];
+export type TenantDeprovisionResult = Schemas["TenantDeprovisionOut"];
+export type ServiceAccountRevokeResult = Schemas["ServiceAccountRevokeOut"];
 
 /** Who a role is granted to — `user:<sub>` or `service_account:<sa_id>`
  * (SEC3-3). */
-export type SubjectKind = "user" | "service_account";
+export type SubjectKind = Schemas["RoleChangeOut"]["subject_kind"];
 
-export interface RoleGrant {
-  subject: string;
-  role: Role;
-}
-
-export interface ModelVersion {
-  id: number;
-  tenant_id: string | null;
-  model_id: string;
-  change_summary: string | null;
-  created_by: string | null;
-  created_at: string;
-}
-
-export interface ModelSyncResult {
-  tenant_id: string;
-  model_id?: string;
-  changed?: boolean;
-  dry_run?: boolean;
-  would_change?: boolean;
-}
-
-export interface MigrationJob {
-  id: string;
-  kind: string;
-  /** `partial`/`cancelled` added by REL3-3: a batch with some failed
-   * tenants, and a job interrupted by a control-plane shutdown. */
-  status: "pending" | "running" | "succeeded" | "partial" | "failed" | "cancelled";
-  params: Record<string, unknown> | null;
-  result: {
-    succeeded?: Record<string, string>;
-    failed?: Record<string, string>;
-    error?: string;
-    error_type?: string;
-  } | null;
-  initiated_by: string | null;
-  started_at: string | null;
-  finished_at: string | null;
-  created_at: string;
-}
-
-export interface DryRunResult {
-  dry_run: true;
-  would_change: Record<string, boolean>;
-}
-
-export interface AuditLogEntry {
-  id: number;
-  timestamp: string;
-  tenant_id: string | null;
-  user_id: string;
-  action: string;
-  resource: string;
-  allowed: boolean;
-  reason: string | null;
-  reason_data: Record<string, unknown> | null;
-  request_id: string | null;
-}
-
-export interface RelationshipTuple {
-  user: string;
-  relation: string;
-  object: string;
-  timestamp: string | null;
-}
-
-export interface TupleReadResult {
-  tuples: RelationshipTuple[];
-  continuation_token: string | null;
-}
-
-export interface CacheStats {
-  key_count: number;
-}
-
+/** Any `{ items: [...] }` list response. */
 export interface ListResponse<T> {
   items: T[];
 }

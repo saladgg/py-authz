@@ -1,12 +1,19 @@
+import copy
+import re
+
 import httpx
 
 from py_authz.clients.expand_path import find_path
+from py_authz.clients.openfga_auth import PresharedKeyAuth
 from py_authz.core.exceptions import (
+    ConfigurationError,
     ExternalServiceError,
     ServiceTimeout,
     ServiceUnavailable,
     UpstreamRequestRejected,
 )
+from py_authz.core.tracing import inject_trace_context, start_span
+from py_authz.core.types import Consistency
 from py_authz.utils.retry import retry_async
 
 #: Failures where the request provably never reached OpenFGA — safe to
@@ -35,6 +42,30 @@ class _RetryableStatus(Exception):
 #: OpenFGA's own cap on combined tuple operations (writes + deletes
 #: together) in a single Write request.
 _MAX_TUPLES_PER_WRITE = 100
+
+#: `/stores/<id>` in a request path, for low-cardinality span names (DX3-20).
+_STORE_IN_PATH = re.compile(r"^/stores/[^/?]+")
+
+#: OpenFGA's default `max-checks-per-batch-check` (DX3-19).
+_MAX_CHECKS_PER_BATCH = 50
+
+
+def _subject_string(user: dict) -> str:
+    """Flatten a ListUsers result (`object` / `userset` / `wildcard`) to
+    the tuple-style string used everywhere else (DX3-19)."""
+    if "object" in user:
+        obj = user["object"]
+        return f"{obj['type']}:{obj['id']}"
+    if "userset" in user:
+        us = user["userset"]
+        return f"{us['type']}:{us['id']}#{us['relation']}"
+    return f"{user['wildcard']['type']}:*"
+
+
+def _user_filter(spec: str) -> dict:
+    """`"user"` → `{"type": "user"}`; `"group#member"` → with relation."""
+    type_name, _, relation = spec.partition("#")
+    return {"type": type_name, "relation": relation} if relation else {"type": type_name}
 
 
 def _chunk_tuple_operations(
@@ -94,9 +125,16 @@ class OpenFGAClient:
         idempotent_writes: bool = True,
         list_objects_timeout: float = 10.0,
         list_objects_max_results: int | None = 1000,
+        api_token: str | None = None,
+        auth: httpx.Auth | None = None,
+        consistency: Consistency | None = None,
     ):
         """
         Initialize the OpenFGA client.
+
+        Prefer `OpenFGAConnection(...).client(store_id, model_id)` when
+        talking to more than one store: every client built that way shares
+        one connection pool, credentials and retry policy (ARCH3-11).
 
         Args:
             api_url (str):
@@ -142,7 +180,26 @@ class OpenFGAClient:
                 as possibly truncated and logs and counts it (REL3-17).
                 Match it to your server's setting; `None` disables the
                 check.
+
+            api_token (Optional[str]):
+                OpenFGA preshared key (`OPENFGA_AUTHN_METHOD=preshared`),
+                sent as `Authorization: Bearer <key>` (SEC3-5).
+
+            auth (Optional[httpx.Auth]):
+                Any other `httpx.Auth`, e.g.
+                `py_authz.clients.openfga_auth.ClientCredentialsAuth` for
+                OpenFGA's OIDC authn. Mutually exclusive with `api_token`.
+                Ignored when `http_client` is given (configure auth on that
+                client instead).
+
+            consistency (Optional[Consistency]):
+                Default consistency for every read (check, batch_check,
+                list_objects, list_users, expand, read_tuples) that
+                doesn't pass its own (DX3-19). `None` sends nothing, so
+                the server's default applies.
         """
+        if api_token and auth is not None:
+            raise ConfigurationError("Pass either api_token or auth, not both")
         self.api_url = api_url.rstrip("/")
         self.store_id = store_id
         self.model_id = model_id
@@ -151,11 +208,42 @@ class OpenFGAClient:
         self.idempotent_writes = idempotent_writes
         self.list_objects_timeout = list_objects_timeout
         self.list_objects_max_results = list_objects_max_results
+        self.consistency = consistency
 
+        if api_token:
+            auth = PresharedKeyAuth(api_token)
+        self.auth = auth
+
+        # A view made by `with_store()` shares its parent's pool and leaves
+        # it open on `aclose()`; only the client that created (or was
+        # handed) the pool closes it.
+        self._owns_client = True
         self._client = http_client or httpx.AsyncClient(
             base_url=self.api_url,
             timeout=self.timeout,
+            auth=auth,
         )
+
+    @property
+    def authenticated(self) -> bool:
+        """Whether requests carry OpenFGA credentials (`api_token`/`auth`)."""
+        return self.auth is not None
+
+    def with_store(self, store_id: str | None, model_id: str | None = None) -> "OpenFGAClient":
+        """
+        A client for another store that shares this one's connection pool,
+        credentials, timeouts and retry policy (ARCH3-11).
+
+        The view owns nothing: its `aclose()` is a no-op, so dropping it
+        (e.g. `MultiTenantAuthz` evicting a tenant) can never close a pool
+        a concurrent request is still using. Close the parent (or the
+        `OpenFGAConnection`) once, at shutdown.
+        """
+        view = copy.copy(self)
+        view.store_id = store_id
+        view.model_id = model_id
+        view._owns_client = False
+        return view
 
     @classmethod
     def for_tenant(
@@ -168,6 +256,8 @@ class OpenFGAClient:
         max_retries: int = 2,
         http_client: httpx.AsyncClient | None = None,
         idempotent_writes: bool = True,
+        api_token: str | None = None,
+        auth: httpx.Auth | None = None,
     ) -> "OpenFGAClient":
         """
         Construct an `OpenFGAClient` scoped to one tenant's store.
@@ -191,6 +281,11 @@ class OpenFGAClient:
             timeout: Request timeout in seconds.
             max_retries: Number of retry attempts for transient failures.
             http_client: Optional injected HTTP client (useful for testing).
+            api_token, auth: OpenFGA credentials (SEC3-5) — see `__init__`.
+
+        Each call builds a client with its own connection pool. Code that
+        resolves many stores should use `OpenFGAConnection.client()`
+        instead (ARCH3-11).
         """
         return cls(
             api_url=api_url,
@@ -200,7 +295,15 @@ class OpenFGAClient:
             max_retries=max_retries,
             http_client=http_client,
             idempotent_writes=idempotent_writes,
+            api_token=api_token,
+            auth=auth,
         )
+
+    def _with_consistency(self, payload: dict, consistency: Consistency | None) -> dict:
+        chosen = consistency or self.consistency
+        if chosen is not None:
+            payload["consistency"] = Consistency(chosen).value
+        return payload
 
     async def check(
         self,
@@ -210,6 +313,7 @@ class OpenFGAClient:
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,
+        consistency: Consistency | None = None,
     ) -> bool:
         """
         Perform an authorization check via OpenFGA.
@@ -231,6 +335,9 @@ class OpenFGAClient:
             context (Optional[dict]):
                 Context values for OpenFGA conditions (ABAC). Forwarded
                 to the model's condition expressions verbatim.
+
+            consistency (Optional[Consistency]):
+                Overrides the client's default (DX3-19).
 
         Returns:
             bool:
@@ -262,9 +369,76 @@ class OpenFGAClient:
 
         if context:
             payload["context"] = context
+        self._with_consistency(payload, consistency)
 
         data = await self._request("POST", endpoint, json=payload, idempotent=True)
         return data.get("allowed", False)
+
+    async def batch_check(
+        self,
+        checks: list[dict],
+        *,
+        consistency: Consistency | None = None,
+    ) -> list[bool | Exception]:
+        """
+        Many checks in few requests, via `POST /batch-check` (OpenFGA
+        1.8+, DX3-19).
+
+        Args:
+            checks: `{"user", "relation", "object"}` dicts, each optionally
+                with `contextual_tuples` (list of tuple dicts) and
+                `context`.
+            consistency: overrides the client's default.
+
+        Returns:
+            One entry per check, in input order: the decision, or an
+            `UpstreamRequestRejected` when OpenFGA reported an error for
+            that check alone. A failure of the whole request raises, as
+            any other call does. Sent in chunks of 50 (the server's
+            default `max-checks-per-batch-check`).
+        """
+        results: list[bool | Exception] = []
+        for start in range(0, len(checks), _MAX_CHECKS_PER_BATCH):
+            chunk = checks[start : start + _MAX_CHECKS_PER_BATCH]
+            items = []
+            for index, item in enumerate(chunk):
+                entry: dict = {
+                    "tuple_key": self._tuple(item["user"], item["relation"], item["object"]),
+                    "correlation_id": str(index),
+                }
+                if item.get("contextual_tuples"):
+                    entry["contextual_tuples"] = {"tuple_keys": item["contextual_tuples"]}
+                if item.get("context"):
+                    entry["context"] = item["context"]
+                items.append(entry)
+            payload = self._with_consistency(
+                {"checks": items, "authorization_model_id": self.model_id}, consistency
+            )
+            data = await self._request(
+                "POST", f"/stores/{self.store_id}/batch-check", json=payload, idempotent=True
+            )
+            by_id = data.get("result") or {}
+            for index in range(len(chunk)):
+                outcome = by_id.get(str(index))
+                if outcome is None:
+                    results.append(
+                        ExternalServiceError(
+                            "OpenFGA batch-check returned no result for this check",
+                            service="openfga",
+                        )
+                    )
+                elif outcome.get("error"):
+                    error = outcome["error"]
+                    results.append(
+                        UpstreamRequestRejected(
+                            f"OpenFGA rejected check: {error.get('message', error)}",
+                            status_code=400,
+                            detail=error.get("message"),
+                        )
+                    )
+                else:
+                    results.append(bool(outcome.get("allowed", False)))
+        return results
 
     async def _request(
         self,
@@ -293,6 +467,38 @@ class OpenFGAClient:
         `ServiceTimeout`; connect errors → `ServiceUnavailable`; any
         other non-2xx or unexpected failure → `ExternalServiceError`.
         """
+        template = _STORE_IN_PATH.sub("/stores/{store_id}", path.split("?", 1)[0])
+        with start_span(
+            f"OpenFGA {method} {template}",
+            client=True,
+            attributes={
+                "http.request.method": method,
+                "url.template": template,
+                "server.address": httpx.URL(self.api_url).host or None,
+                "openfga.store_id": self.store_id,
+            },
+        ) as span:
+            return await self._traced_request(
+                method,
+                path,
+                json,
+                span,
+                idempotent=idempotent,
+                timeout=timeout,
+                retry_read_timeouts=retry_read_timeouts,
+            )
+
+    async def _traced_request(
+        self,
+        method: str,
+        path: str,
+        json: dict | None,
+        span,
+        *,
+        idempotent: bool,
+        timeout: float | None,
+        retry_read_timeouts: bool,
+    ) -> dict:
         if idempotent:
             retryable: tuple[type[Exception], ...] = (
                 (*_IDEMPOTENT_RETRYABLE, _RetryableStatus)
@@ -302,11 +508,21 @@ class OpenFGAClient:
         else:
             retryable = _NEVER_SENT
 
+        attempts = 0
+
         async def attempt() -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
             kwargs: dict = {"json": json}
             if timeout is not None:
                 kwargs["timeout"] = timeout
+            # DX3-20: W3C trace context, so OpenFGA's spans join the trace.
+            headers = inject_trace_context({})
+            if headers:
+                kwargs["headers"] = headers
             response = await self._client.request(method, path, **kwargs)
+            span.set_attribute("http.response.status_code", response.status_code)
+            span.set_attribute("py_authz.retries", attempts - 1)
             if idempotent and response.status_code in _RETRYABLE_STATUSES:
                 raise _RetryableStatus(response)
             return response
@@ -433,7 +649,12 @@ class OpenFGAClient:
         )
 
     async def aclose(self) -> None:
+        if not self._owns_client:
+            return
         await self._client.aclose()
+        close_auth = getattr(self.auth, "aclose", None)
+        if close_auth is not None:
+            await close_auth()
 
     def _tuple(self, user: str, relation: str, object: str) -> dict:
         return {
@@ -450,6 +671,7 @@ class OpenFGAClient:
         *,
         contextual_tuples: list[dict] | None = None,
         context: dict | None = None,
+        consistency: Consistency | None = None,
     ) -> list[str]:
         """
         Return all objects of a given type the user has the relation on.
@@ -479,6 +701,7 @@ class OpenFGAClient:
 
         if context:
             payload["context"] = context
+        self._with_consistency(payload, consistency)
 
         res = await self._request(
             "POST",
@@ -491,12 +714,60 @@ class OpenFGAClient:
 
         return list(res.get("objects", []))
 
+    async def list_users(
+        self,
+        object: str,
+        relation: str,
+        user_filters: list[str],
+        *,
+        contextual_tuples: list[dict] | None = None,
+        context: dict | None = None,
+        consistency: Consistency | None = None,
+    ) -> list[str]:
+        """
+        Who holds `relation` on `object`, via `POST /list-users` (DX3-19).
+        Unlike `read_tuples`, this follows the model (inheritance, parent
+        relations, usersets).
+
+        Args:
+            object: e.g. `"document:roadmap"`.
+            relation: e.g. `"viewer"`.
+            user_filters: subject types to return, e.g. `["user"]` or
+                `["group#member"]`.
+
+        Returns:
+            Subject strings: `"user:alice"`, `"group:eng#member"`, or
+            `"user:*"` for a public wildcard grant.
+        """
+        type_name, _, object_id = object.partition(":")
+        payload: dict = {
+            "object": {"type": type_name, "id": object_id},
+            "relation": relation,
+            "user_filters": [_user_filter(spec) for spec in user_filters],
+            "authorization_model_id": self.model_id,
+        }
+        if contextual_tuples:
+            payload["contextual_tuples"] = contextual_tuples
+        if context:
+            payload["context"] = context
+        self._with_consistency(payload, consistency)
+        res = await self._request(
+            "POST",
+            f"/stores/{self.store_id}/list-users",
+            json=payload,
+            idempotent=True,
+            timeout=self.list_objects_timeout,
+            retry_read_timeouts=False,
+        )
+        return [_subject_string(u) for u in res.get("users", [])]
+
     async def expand(
         self,
         relation: str,
         object: str,
         *,
         contextual_tuples: list[dict] | None = None,
+        consistency: Consistency | None = None,
     ) -> dict:
         """
         OpenFGA `/expand`: one level of the userset tree for
@@ -510,6 +781,7 @@ class OpenFGAClient:
         }
         if contextual_tuples:
             payload["contextual_tuples"] = {"tuple_keys": contextual_tuples}
+        self._with_consistency(payload, consistency)
         data = await self._request(
             "POST", f"/stores/{self.store_id}/expand", json=payload, idempotent=True
         )
@@ -549,6 +821,7 @@ class OpenFGAClient:
         object: str | None = None,
         page_size: int | None = None,
         continuation_token: str | None = None,
+        consistency: Consistency | None = None,
     ) -> dict:
         """
         Read relationship tuples matching a (partial) filter, via
@@ -593,6 +866,7 @@ class OpenFGAClient:
             payload["page_size"] = page_size
         if continuation_token:
             payload["continuation_token"] = continuation_token
+        self._with_consistency(payload, consistency)
 
         res = await self._post(f"/stores/{self.store_id}/read", json=payload)
 
@@ -610,6 +884,58 @@ class OpenFGAClient:
             "tuples": tuples,
             "continuation_token": res.get("continuation_token") or None,
         }
+
+    async def read_changes(
+        self,
+        *,
+        type: str | None = None,
+        page_size: int | None = None,
+        continuation_token: str | None = None,
+        start_time: str | None = None,
+    ) -> dict:
+        """
+        Tuple writes and deletes in order, via `GET /changes` (DX3-19) —
+        e.g. to invalidate cached decisions for tuples another system
+        wrote (`Authz.invalidate_from_changes`).
+
+        Args:
+            type: only changes on objects of this type.
+            page_size: max changes per page.
+            continuation_token: resume after a previous page.
+            start_time: RFC 3339 timestamp to start from (ignored by
+                OpenFGA when a `continuation_token` is given).
+
+        Returns:
+            `{"changes": [{"operation": "write"|"delete", "user",
+            "relation", "object", "timestamp"}], "continuation_token":
+            str | None}`. OpenFGA returns a token even on the last page;
+            keep it and pass it next time to see only newer changes.
+        """
+        params = {
+            k: v
+            for k, v in {
+                "type": type,
+                "page_size": page_size,
+                "continuation_token": continuation_token,
+                "start_time": start_time,
+            }.items()
+            if v
+        }
+        query = f"?{httpx.QueryParams(params)}" if params else ""
+        res = await self._get(f"/stores/{self.store_id}/changes{query}")
+        changes = [
+            {
+                "operation": (
+                    "delete" if c.get("operation") == "TUPLE_OPERATION_DELETE" else "write"
+                ),
+                "user": c["tuple_key"]["user"],
+                "relation": c["tuple_key"]["relation"],
+                "object": c["tuple_key"]["object"],
+                "timestamp": c.get("timestamp"),
+            }
+            for c in res.get("changes", [])
+        ]
+        return {"changes": changes, "continuation_token": res.get("continuation_token") or None}
 
     async def write_tuples(
         self,
@@ -658,6 +984,89 @@ class OpenFGAClient:
                 json=payload,
                 idempotent=self.idempotent_writes,
             )
+
+
+class OpenFGAConnection:
+    """
+    One OpenFGA server: a shared connection pool plus credentials,
+    timeouts and retry policy (ARCH3-11).
+
+    Build one per OpenFGA server and process, hand it to
+    `MultiTenantAuthz`, `TenantManager`, `MigrationManager` and
+    `ModelLifecycle`, and get per-store clients from `client()`. Those
+    clients are lightweight views over the shared pool: they cost nothing
+    to create and their `aclose()` is a no-op, so evicting a tenant can't
+    close a pool another request is using. Close the connection itself
+    once, at shutdown (`await conn.aclose()` or `async with`).
+
+    Before this, every tenant got its own `httpx` pool (up to
+    `max_cached_tenants` of them), multi-tenant code had no way to set
+    credentials, timeouts or retries, and LRU eviction closed an `Authz` a
+    concurrent request still held.
+
+    Args are `OpenFGAClient`'s, minus the per-store ones. Credentials:
+    `api_token` for a preshared key, or `auth` for anything else (see
+    `py_authz.clients.openfga_auth`).
+    """
+
+    def __init__(
+        self,
+        api_url: str,
+        *,
+        api_token: str | None = None,
+        auth: httpx.Auth | None = None,
+        timeout: float = 2.0,
+        max_retries: int = 2,
+        idempotent_writes: bool = True,
+        list_objects_timeout: float = 10.0,
+        list_objects_max_results: int | None = 1000,
+        http_client: httpx.AsyncClient | None = None,
+        consistency: Consistency | None = None,
+    ):
+        self._root = OpenFGAClient(
+            api_url,
+            None,
+            None,
+            timeout=timeout,
+            max_retries=max_retries,
+            http_client=http_client,
+            idempotent_writes=idempotent_writes,
+            list_objects_timeout=list_objects_timeout,
+            list_objects_max_results=list_objects_max_results,
+            api_token=api_token,
+            auth=auth,
+            consistency=consistency,
+        )
+
+    @property
+    def api_url(self) -> str:
+        return self._root.api_url
+
+    @property
+    def authenticated(self) -> bool:
+        """Whether requests carry OpenFGA credentials."""
+        return self._root.authenticated
+
+    def client(self, store_id: str | None = None, model_id: str | None = None) -> OpenFGAClient:
+        """A client for `store_id` sharing this connection's pool (see `with_store`)."""
+        return self._root.with_store(store_id, model_id)
+
+    async def ping(self) -> None:
+        """OpenFGA `GET /healthz` over this connection."""
+        await self._root.ping()
+
+    async def aclose(self) -> None:
+        """Close the shared pool (and the token client, if any)."""
+        await self._root.aclose()
+
+    async def __aenter__(self) -> "OpenFGAConnection":
+        return self
+
+    async def __aexit__(self, *exc_info) -> None:
+        await self.aclose()
+
+    def __repr__(self) -> str:
+        return f"OpenFGAConnection({self.api_url!r}, authenticated={self.authenticated})"
 
 
 def _error_message(response: httpx.Response) -> str | None:

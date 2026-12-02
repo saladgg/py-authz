@@ -12,6 +12,7 @@ scope) has one place to stay in sync with.
 import os
 from dataclasses import dataclass, field
 
+from py_authz.clients.openfga_auth import OpenFGACredentials
 from py_authz.core.exceptions import ConfigurationError
 
 
@@ -100,14 +101,14 @@ class ControlPlaneSettings:
     service_account_rate_limit_max_attempts: int = 5
     service_account_rate_limit_lockout_seconds: int = 300
 
-    # -- Postgres pools (REL3-14). Every control-plane store opens its own
-    #    pool; these used to be fixed at min == max (10/5 each), so one
-    #    replica opened ~60 connections at boot with no way to tune it —
-    #    two replicas or a rolling deploy exhausted Postgres's default
-    #    `max_connections=100`. Now each starts with `min` and grows on
+    # -- Postgres pool (REL3-14). One pool per replica, shared by every
+    #    control-plane store and the audit writer. Each store used to open
+    #    its own fixed-size pool, ~60 connections per replica at boot,
+    #    enough for two replicas to exhaust Postgres's default
+    #    `max_connections=100`. The pool starts at `min` and grows on
     #    demand up to `max`. --
     postgres_pool_min_size: int = 1
-    postgres_pool_max_size: int = 5
+    postgres_pool_max_size: int = 10
 
     #: Run the bundled DDL (`apply_schema()`) at startup (REL3-10 part).
     #: Set false in production and apply schema out of band, so replicas
@@ -143,12 +144,53 @@ class ControlPlaneSettings:
     prometheus_metrics: bool = False
     metrics_token: str | None = None
 
+    #: Instrument the API with OpenTelemetry server spans (DX3-20). Needs
+    #: `opentelemetry-instrumentation-fastapi` installed next to your
+    #: OTel SDK; py-authz's own spans (decisions, OpenFGA calls) need only
+    #: the `otel` extra and are emitted whenever an SDK is configured.
+    otel_instrument: bool = False
+
+    #: Credentials for the product OpenFGA (SEC3-5): `FGA_API_TOKEN` (a
+    #: preshared key), or `FGA_CLIENT_ID`/`FGA_CLIENT_SECRET`/
+    #: `FGA_TOKEN_URL` (+ `FGA_API_AUDIENCE`, `FGA_API_SCOPES`) for OIDC.
+    fga_credentials: OpenFGACredentials = field(default_factory=OpenFGACredentials)
+
+    #: Credentials for the RBAC OpenFGA: the same variables prefixed
+    #: `CONTROL_PLANE_FGA_`. `None` (none of them set) reuses
+    #: `fga_credentials` when the RBAC store is on the product server.
+    rbac_fga_credentials: OpenFGACredentials | None = None
+
+    #: Silence the startup warning about the RBAC store sharing an
+    #: unauthenticated OpenFGA with the product (SEC3-5). Only for local
+    #: development.
+    allow_shared_unauthenticated_fga: bool = False
+
     extra: dict = field(default_factory=dict)
+
+    @property
+    def rbac_shares_product_fga(self) -> bool:
+        """Whether the RBAC store lives on the product OpenFGA server."""
+        return self.rbac_fga_api_url.rstrip("/") == self.fga_api_url.rstrip("/")
+
+    def effective_rbac_fga_credentials(self) -> OpenFGACredentials:
+        """`rbac_fga_credentials`, falling back to the product's when the
+        RBAC store shares the product server."""
+        if self.rbac_fga_credentials is not None:
+            return self.rbac_fga_credentials
+        if self.rbac_shares_product_fga:
+            return self.fga_credentials
+        return OpenFGACredentials()
 
     @classmethod
     def from_env(cls) -> "ControlPlaneSettings":
         fga_api_url = _required("FGA_API_URL")
+        rbac_credentials = OpenFGACredentials.from_env("CONTROL_PLANE_FGA_")
         return cls(
+            fga_credentials=OpenFGACredentials.from_env("FGA_"),
+            rbac_fga_credentials=rbac_credentials if rbac_credentials.configured else None,
+            allow_shared_unauthenticated_fga=_env_bool(
+                "CONTROL_PLANE_ALLOW_SHARED_UNAUTHENTICATED_FGA", False
+            ),
             fga_api_url=fga_api_url,
             rbac_fga_api_url=os.environ.get("CONTROL_PLANE_FGA_API_URL", fga_api_url),
             rbac_fga_store_id=_required("CONTROL_PLANE_FGA_STORE_ID"),
@@ -171,11 +213,12 @@ class ControlPlaneSettings:
                 os.environ.get("CONTROL_PLANE_SA_RATE_LIMIT_LOCKOUT_SECONDS", "300")
             ),
             postgres_pool_min_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MIN_SIZE", "1")),
-            postgres_pool_max_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MAX_SIZE", "5")),
+            postgres_pool_max_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MAX_SIZE", "10")),
             apply_schema_on_startup=_env_bool("CONTROL_PLANE_APPLY_SCHEMA", True),
             expose_docs=_env_bool("CONTROL_PLANE_EXPOSE_DOCS", False),
             prometheus_metrics=_env_bool("CONTROL_PLANE_PROMETHEUS_METRICS", False),
             metrics_token=os.environ.get("CONTROL_PLANE_METRICS_TOKEN") or None,
+            otel_instrument=_env_bool("CONTROL_PLANE_OTEL", False),
             rbac_cache_ttl=int(os.environ.get("CONTROL_PLANE_RBAC_CACHE_TTL", "5")),
             operator_login_interval=int(
                 os.environ.get("CONTROL_PLANE_OPERATOR_LOGIN_INTERVAL", "300")

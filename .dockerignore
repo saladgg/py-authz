@@ -1,5 +1,5 @@
 # ==========================================================
-# django-authz — .dockerignore
+# py-authz — .dockerignore
 # ==========================================================
 # Prevents unnecessary files from being sent to the Docker
 # build context, keeping builds fast and images lean.
@@ -31,8 +31,8 @@ htmlcov/
 dist/
 build/
 
-# Django local database
-*.sqlite3
+# The Next.js control panel builds from its own context (control-panel/)
+control-panel/
 
 # IDE configuration
 .idea/
@@ -65,4 +65,5 @@ tox.ini
 
 # Misc
 *.md
+!README.md
 Makefile

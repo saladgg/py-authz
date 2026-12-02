@@ -57,6 +57,9 @@ jobs:
       - name: Wheel metadata check (extras, py.typed, SQL files)
         run: make check-dist
 
+      - name: OpenAPI schema is up to date (ARCH3-18)
+        run: make openapi-check
+
   control-panel:
     # DX3-7: the Next.js control panel had no CI at all — a TypeScript or
     # Next API break (e.g. Next 16's async cookies()/proxy.ts changes)
@@ -83,6 +86,9 @@ jobs:
 
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      - name: Generated API types are up to date (ARCH3-18)
+        run: pnpm gen:types && git diff --exit-code -- src/lib/api-schema.ts
 
       - name: Lint
         run: pnpm lint

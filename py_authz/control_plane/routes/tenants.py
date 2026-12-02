@@ -23,6 +23,7 @@ from py_authz.control_plane.deps import (
     get_tenant_store,
 )
 from py_authz.control_plane.rbac_model import Tenant
+from py_authz.control_plane.responses import TenantDeprovisionOut, TenantList, TenantOut
 from py_authz.control_plane.role_grants import delete_object_role_grants
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, TenantCreateRequest
 from py_authz.control_plane.scopes import Scope
@@ -38,7 +39,7 @@ _require_tenant_admin = require_tenant_role("admin", scope=Scope.TENANTS_WRITE)
 _require_deprovision = require_tenant_admin_or_system_owner(scope=Scope.TENANTS_WRITE)
 
 
-@router.post("", dependencies=[Depends(_require_operator)])
+@router.post("", response_model=TenantOut, dependencies=[Depends(_require_operator)])
 async def create_tenant(
     body: TenantCreateRequest,
     tenant_manager=Depends(get_tenant_manager),
@@ -55,17 +56,22 @@ async def create_tenant(
     return {"tenant_id": body.tenant_id, "store_id": store_id}
 
 
-@router.get("", dependencies=[Depends(_require_auditor_system)])
+@router.get("", response_model=TenantList, dependencies=[Depends(_require_auditor_system)])
 async def list_tenants(
     limit: int = Query(100, ge=1, le=MAX_PAGE_SIZE),
     offset: int = Query(0, ge=0),
     tenant_store=Depends(get_tenant_store),
 ) -> dict:
     ids = await tenant_store.list_tenant_ids(limit=limit, offset=offset)
-    return {"items": ids}
+    # DX3-14: the panel capped its tenant count at its page size. A store
+    # without `count_tenants()` (a custom one) reports no total.
+    count = getattr(tenant_store, "count_tenants", None)
+    return {"items": ids, "total": await count() if count is not None else None}
 
 
-@router.get("/{tenant_id}", dependencies=[Depends(_require_tenant_auditor)])
+@router.get(
+    "/{tenant_id}", response_model=TenantOut, dependencies=[Depends(_require_tenant_auditor)]
+)
 async def get_tenant(tenant_id: str, tenant_store=Depends(get_tenant_store)) -> dict:
     store_id = await tenant_store.get(tenant_id)
     if store_id is None:
@@ -73,7 +79,11 @@ async def get_tenant(tenant_id: str, tenant_store=Depends(get_tenant_store)) -> 
     return {"tenant_id": tenant_id, "store_id": store_id}
 
 
-@router.post("/{tenant_id}/provision", dependencies=[Depends(_require_tenant_admin)])
+@router.post(
+    "/{tenant_id}/provision",
+    response_model=TenantOut,
+    dependencies=[Depends(_require_tenant_admin)],
+)
 async def provision_tenant(
     tenant_id: str,
     tenant_manager=Depends(get_tenant_manager),
@@ -86,7 +96,7 @@ async def provision_tenant(
     return {"tenant_id": tenant_id, "store_id": store_id}
 
 
-@router.delete("/{tenant_id}")
+@router.delete("/{tenant_id}", response_model=TenantDeprovisionOut)
 async def deprovision_tenant(
     tenant_id: str,
     principal: CurrentPrincipal = Depends(_require_deprovision),

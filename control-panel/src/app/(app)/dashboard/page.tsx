@@ -1,10 +1,12 @@
 import { Activity, CheckCircle2, Database, XCircle } from "lucide-react";
 
+import { LoadError } from "@/components/app/load-error";
 import { PageHeader } from "@/components/app/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiFetch } from "@/lib/api";
 import { env } from "@/lib/env";
-import type { HealthStatus, ListResponse, MetricsSnapshot } from "@/lib/types";
+import { load } from "@/lib/load";
+import type { HealthStatus, MetricsSnapshot, TenantList } from "@/lib/types";
 
 /** Backend `GET /health` is unauthenticated/unversioned (see
  * `routes/health.py`) — fetched directly rather than through
@@ -13,7 +15,8 @@ async function fetchHealth(): Promise<HealthStatus | null> {
   try {
     const base = env.controlPlaneApiUrl().replace(/\/$/, "");
     const res = await fetch(`${base}/health`, { cache: "no-store" });
-    if (!res.ok) return null;
+    // 503 still carries a body naming the failed check (`ReadinessOut`).
+    if (!res.ok && res.status !== 503) return null;
     return (await res.json()) as HealthStatus;
   } catch {
     return null;
@@ -23,13 +26,13 @@ async function fetchHealth(): Promise<HealthStatus | null> {
 export default async function DashboardPage() {
   const [health, metrics, tenants] = await Promise.all([
     fetchHealth(),
-    apiFetch<MetricsSnapshot>("/api/v1/metrics").catch(() => null),
-    apiFetch<ListResponse<string>>("/api/v1/tenants", { searchParams: { limit: 1000 } }).catch(
-      () => null,
-    ),
+    load(apiFetch<MetricsSnapshot>("/api/v1/metrics")),
+    // One row is enough: the count comes from the server's `total` (DX3-14).
+    load(apiFetch<TenantList>("/api/v1/tenants", { searchParams: { limit: 1 } })),
   ]);
 
-  const checkCounts = metrics?.counters ?? {};
+  const checkCounts = metrics.ok ? metrics.data.counters : {};
+  const tenantCount = tenants.ok && tenants.data.total != null ? String(tenants.data.total) : "—";
   const allowed = checkCounts["authz_allowed_total"] ?? 0;
   const denied = checkCounts["authz_denied_total"] ?? 0;
   const cacheHits = checkCounts["authz_cache_hit_total"] ?? 0;
@@ -38,14 +41,20 @@ export default async function DashboardPage() {
     <div>
       <PageHeader title="Dashboard" description="At-a-glance system health and activity." />
 
+      {!metrics.ok && metrics.status !== 403 ? (
+        <div className="mb-4">
+          <LoadError title="Couldn't load activity metrics" result={metrics} />
+        </div>
+      ) : null}
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard
-          title="OpenFGA reachability"
-          value={health?.status === "ok" ? "Healthy" : health?.status === "degraded" ? "Degraded" : "Unknown"}
+          title="Dependencies"
+          value={health?.status === "ok" ? "Healthy" : health?.status === "unavailable" ? "Unavailable" : "Unknown"}
           icon={health?.status === "ok" ? CheckCircle2 : XCircle}
           tone={health?.status === "ok" ? "success" : "danger"}
         />
-        <SummaryCard title="Tenants" value={String(tenants?.items.length ?? "—")} icon={Database} tone="neutral" />
+        <SummaryCard title="Tenants" value={tenantCount} icon={Database} tone="neutral" />
         <SummaryCard title="Checks allowed" value={String(allowed)} icon={CheckCircle2} tone="success" />
         <SummaryCard title="Checks denied" value={String(denied)} icon={Activity} tone="warning" />
       </div>

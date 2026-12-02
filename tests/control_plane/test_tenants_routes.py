@@ -97,7 +97,7 @@ async def test_list_requires_system_auditor(client, rbac_authz, tenant_store):
     await rbac_authz.grant(Identity(id="user:alice"), "auditor", System(id=SYSTEM_OBJECT_ID))
     resp = client.get("/api/v1/tenants", headers=bearer())
     assert resp.status_code == 200
-    assert resp.json() == {"items": ["acme"]}
+    assert resp.json() == {"items": ["acme"], "total": 1}
 
 
 @pytest.mark.asyncio
@@ -221,3 +221,19 @@ async def test_creating_a_tenant_evicts_any_stale_cached_client(app, client, rba
     client.post("/api/v1/tenants", headers=bearer(), json={"tenant_id": "acme"})
 
     assert mta._cache.get("acme") is not stale
+
+
+@pytest.mark.asyncio
+async def test_list_reports_no_total_for_a_store_that_cannot_count(app, client, rbac_authz):
+    """DX3-14: a custom tenant store without `count_tenants()`."""
+
+    class ListOnlyStore:
+        async def list_tenant_ids(self, *, limit=None, offset=0):
+            return ["acme"]
+
+    app.state.tenant_store = ListOnlyStore()
+    await rbac_authz.grant(Identity(id="user:alice"), "auditor", System(id=SYSTEM_OBJECT_ID))
+
+    resp = client.get("/api/v1/tenants", headers=bearer())
+
+    assert resp.json() == {"items": ["acme"], "total": None}

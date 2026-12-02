@@ -108,7 +108,10 @@ See [`examples/11_hierarchical_permissions.py`](../examples/11_hierarchical_perm
 for a complete, runnable version of this. `subjects=[...]` (default
 `["user"]`, or `[]` when `from_parent` is set with no explicit `subjects`
 — a purely-inherited relation isn't directly assignable by default)
-declares which subject types can hold the relation directly.
+declares which subject types can hold the relation directly. Besides plain
+types it takes `"user:*"` (public access), `"team#member"` (everyone who is
+a member of a team) and `cond.on("user")` for conditional grants (see
+[Conditions in the README](../README.md#conditions-abac)).
 
 You must call `registry.register(Cls)` on every model — the metaclass only
 binds relation names to the class; it doesn't register the class itself.
