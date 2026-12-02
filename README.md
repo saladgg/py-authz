@@ -54,6 +54,7 @@
 - **Pluggable storage** — PostgreSQL and Redis backends for the tenant store and model registry.
 - **Multi-tenant** — `MultiTenantAuthz` resolves tenants to OpenFGA stores and can auto-provision new tenants atomically.
 - **FastAPI adapter** — `require_dependency` (Depends-style) and `require_fastapi` (decorator) plus a request-context middleware.
+- **Django, DRF, Flask and ASGI adapters** — a view decorator, a DRF permission class, a Flask decorator and `before_request` check, and a plain ASGI middleware, all with the same 401/403/503/500 behaviour.
 - **Keycloak adapter** — `KeycloakJWTValidator` fetches JWKS and validates RS256 tokens into `Identity` objects.
 - **Audit logging** — optional structured audit trail of every authorization decision.
 - **Retry & resilience** — the OpenFGA HTTP client uses `httpx` with exponential backoff on transient errors.
@@ -150,6 +151,9 @@ pip install "py-authz[prometheus]"
 
 # OpenTelemetry spans + trace propagation to OpenFGA (bring your own SDK)
 pip install "py-authz[otel]"
+
+# Django / Django REST framework / Flask adapters (not in `[all]`)
+pip install "py-authz[django]"   # or [drf], [flask]
 
 # Everything
 pip install "py-authz[all]"
@@ -349,6 +353,64 @@ authz.close()  # at shutdown (or use `with SyncAuthz(...)`)
 ```
 
 Every `Authz` coroutine method is available as a blocking method of the same name, and the object is safe to share across threads. The `@authorize` decorator's sync path uses the same mechanism automatically.
+
+### Framework adapters
+
+They all respond the same way:
+- **403** when the check is denied.
+- **401** when there's no identity.
+- **503** when OpenFGA is unreachable, or the request goes through with `fail_open=True`.
+- **500** when OpenFGA rejects the check, for example because of an unknown relation. This one never fails open.
+
+`authz` can also be a callable that returns one per request, which is how multi-tenant apps use them.
+
+```python
+# Django (`py-authz[django]`). Identity: request.identity, else user:<request.user.pk>
+from py_authz.adapters.django import require_django
+
+
+@require_django(authz, Document.viewer, resource_getter=lambda request, doc_id: Document(id=doc_id))
+def document_detail(request, doc_id): ...
+
+
+# Django REST framework (`py-authz[drf]`): checks each object DRF loads
+from py_authz.adapters.drf import authz_permission
+
+
+class DocumentViewSet(ModelViewSet):
+    permission_classes = [
+        IsAuthenticated,
+        authz_permission(authz, Document.viewer, resource_getter=lambda d: Document(id=d.pk)),
+    ]
+
+
+# Flask (`py-authz[flask]`). Identity: flask.g.identity
+from py_authz.adapters.flask import flask_check, require_flask
+
+
+@app.get("/documents/<doc_id>")
+@require_flask(authz, Document.viewer, resource_getter=lambda request, doc_id: Document(id=doc_id))
+def document(doc_id): ...
+
+
+@bp.before_request
+def guard():
+    flask_check(authz, "member", Workspace(id=request.view_args["workspace_id"]))
+
+
+# Any ASGI app (Starlette, Litestar, Quart). Takes the *async* Authz.
+# Identity: scope["state"]["identity"]
+from py_authz.adapters.asgi import AuthzMiddleware
+
+
+def rule(scope):  # -> (relation, resource), or None to skip the check
+    if scope["path"].startswith("/documents/"):
+        return Document.viewer, Document(id=scope["path"].rsplit("/", 1)[-1])
+    return None
+
+
+app = AuthzMiddleware(app, async_authz, rule)
+```
 
 ---
 

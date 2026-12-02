@@ -87,6 +87,22 @@ keycloak = [
   "pyjwt[crypto]>=2.15.0,<3"
 ]
 
+# Framework adapters for synchronous apps (DX3-18), on top of `SyncAuthz`:
+# `py_authz.adapters.django`, `.drf` and `.flask`. The ASGI middleware
+# (`py_authz.adapters.asgi`) needs no extra.
+django = [
+  "django>=4.2",
+]
+
+drf = [
+  "py-authz[django]",
+  "djangorestframework>=3.15",
+]
+
+flask = [
+  "flask>=3.0",
+]
+
 # Optional Prometheus exporter (REL3-24): `py_authz.core.prometheus`.
 prometheus = [
   "prometheus-client>=0.21.0"
@@ -121,7 +137,7 @@ otel = [
 [dependency-groups]
 
 test = [
-  "py-authz[all,control-plane]",
+  "py-authz[all,control-plane,drf,flask]",
   "pytest>=9.1.1",
   "pytest-cov>=7.1.0",
   "pytest-asyncio>=1.4.0",

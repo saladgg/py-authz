@@ -4,9 +4,13 @@ Execution checklist for
 [`13_developer_experience_testing_and_capabilities.md`](13_developer_experience_testing_and_capabilities.md).
 IDs match that file.
 
-> **Status (2026-11-25):** Tier 0 fully shipped (DX3-1, DX3-2, DX3-7,
-> DX3-8), plus DX3-3. **Still open:** the rest of Tier 1 (DX3-4/5/6),
-> Tiers 2–3 (docs and panel UX) and Tier 4 (new capabilities).
+> **Status (2026-12-02): fully shipped.** Tier 0 (DX3-1, DX3-2, DX3-7,
+> DX3-8) and DX3-3 landed first (2026-11-25), followed by Tiers 1–2.
+> Batch 5 (2026-12-02) shipped the panel UX (DX3-13 to DX3-16) and all of
+> Tier 4: conditions (DX3-17), the Django/DRF/Flask/ASGI adapters
+> (DX3-18), consistency/ListUsers/BatchCheck/ReadChanges (DX3-19),
+> tracing (DX3-20), model tooling (DX3-21) and audit purge (DX3-22).
+> Each Tier 4 item has a design note in `docs/design/`.
 
 ---
 
@@ -158,8 +162,23 @@ IDs match that file.
     for CEL. Without one, it raises; a missing parameter is rejected
     as OpenFGA rejects it.
   - Unit tests, plus a live test against real OpenFGA.
-- [ ] **DX3-18 — Django/DRF, Flask and ASGI adapters on top of
-  `SyncAuthz`.** Blocked on `11`'s ARCH3-2.
+- [x] **DX3-18 — Django/DRF, Flask and ASGI adapters on top of
+  `SyncAuthz`.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-18-sync-adapters.md`](../design/dx3-18-sync-adapters.md):
+  - `adapters/_decision.py` holds the FastAPI adapter's decision table,
+    shared by every adapter: 403 denied, 401 no identity, 503 outage
+    (or allow with `fail_open`), and 500 on `UpstreamRequestRejected`,
+    which never fails open.
+  - Django: `@require_django`, using `SyncAuthz`. DRF:
+    `authz_permission(...)` builds a `BasePermission` with object-level
+    and optional view-level checks, and raises 503/500 as
+    `APIException`s.
+  - Flask: `@require_flask`, plus `flask_check()` for `before_request`.
+  - ASGI: `AuthzMiddleware(app, authz, rule)` on the async `Authz`. A
+    denied websocket is closed with 1008.
+  - New extras: `django`, `drf` and `flask`, kept out of `all`. Tests use
+    the real frameworks and the real `SyncAuthz`.
 - [x] **DX3-19 — Consistency, ListUsers, BatchCheck, Expand,
   ReadChanges.**
   Shipped (batch 5), design note
