@@ -1233,9 +1233,13 @@ all = [
     { name = "opentelemetry-api" },
     { name = "prometheus-client" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "pyyaml" },
     { name = "redis" },
     { name = "starlette" },
     { name = "uvicorn" },
+]
+cli = [
+    { name = "pyyaml" },
 ]
 control-plane = [
     { name = "argon2-cffi" },
@@ -1300,8 +1304,9 @@ requires-dist = [
     { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.30" },
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.21.0" },
     { name = "py-authz", extras = ["fastapi", "redis", "postgres", "keycloak"], marker = "extra == 'control-plane'" },
-    { name = "py-authz", extras = ["fastapi", "redis", "postgres", "keycloak", "prometheus", "otel"], marker = "extra == 'all'" },
+    { name = "py-authz", extras = ["fastapi", "redis", "postgres", "keycloak", "prometheus", "otel", "cli"], marker = "extra == 'all'" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'keycloak'", specifier = ">=2.15.0,<3" },
+    { name = "pyyaml", marker = "extra == 'cli'", specifier = ">=6.0" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=8.1.0" },
     { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=1.6.0" },
     { name = "uvicorn", marker = "extra == 'fastapi'", specifier = ">=0.52.4" },

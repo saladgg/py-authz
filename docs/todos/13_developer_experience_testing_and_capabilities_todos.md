@@ -180,7 +180,24 @@ IDs match that file.
   - `CONTROL_PLANE_OTEL=true` instruments the API with
     `FastAPIInstrumentor`, and fails loudly if it isn't installed.
   - Tested with the SDK's in-memory exporter.
-- [ ] **DX3-21 — DSL output, `py-authz test`/`check`/`diff`.**
+- [x] **DX3-21 — DSL output, `py-authz test`/`check`/`diff`.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-21-model-tooling.md`](../design/dx3-21-model-tooling.md):
+  - `py_authz.modeling.dsl.to_dsl()` renders schema 1.1 JSON as DSL,
+    including wildcards, usersets, conditions and nested `or`/`and`/
+    `but not`. `generate-model --format dsl` uses it.
+  - `py-authz test FILE...` runs `fga model test` YAML or JSON files
+    (`tuples`, `tuple_file(s)`, `check`, `list_objects`, `list_users`):
+    - on a real OpenFGA, with an ephemeral store per test that is
+      deleted afterwards;
+    - or on the strict in-memory testkit, which refuses conditions and
+      in-file models instead of passing them silently.
+    It exits 1 on any failure, and `--json` prints a report.
+  - `py-authz check USER RELATION OBJECT` supports `--context`,
+    `--contextual-tuple`, `--consistency` and `--fail-on-deny`.
+  - `py-authz diff` runs `ModelLifecycle.plan()` without uploading, and
+    `--exit-code` makes it fail when the model would change.
+  - PyYAML joins the `cli` extra, and `all` now includes `cli`.
 - [x] **DX3-22 — `py-authz audit purge`.**
   Shipped (batch 5), design note
   [`docs/design/dx3-22-audit-purge.md`](../design/dx3-22-audit-purge.md):

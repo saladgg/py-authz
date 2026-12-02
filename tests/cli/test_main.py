@@ -19,8 +19,11 @@ from py_authz.core.exceptions import (
 def patch_cli_entry(monkeypatch):
     calls = {"generate": [], "sync": [], "migrate": [], "load_module": [], "setup_logging": []}
 
-    def fake_generate(output=None, *, validate=True):
-        calls["generate"].append({"output": output, "validate": validate})
+    def fake_generate(output=None, *, validate=True, fmt="json"):
+        entry = {"output": output, "validate": validate}
+        if fmt != "json":
+            entry["fmt"] = fmt
+        calls["generate"].append(entry)
 
     async def fake_sync(**kwargs):
         calls["sync"].append(kwargs)
@@ -315,7 +318,7 @@ def test_main_maps_authz_errors_to_exit_codes(
     traceback and a generic non-zero exit.
     """
 
-    def fake_generate(output=None, *, validate=True):
+    def fake_generate(output=None, *, validate=True, fmt="json"):
         raise exc_cls("boom")
 
     monkeypatch.setattr(main_module, "generate_command", fake_generate)
@@ -336,7 +339,7 @@ def test_main_does_not_swallow_non_authz_exceptions(patch_cli_entry, monkeypatch
     failure classes, not blanket exception suppression.
     """
 
-    def fake_generate(output=None, *, validate=True):
+    def fake_generate(output=None, *, validate=True, fmt="json"):
         raise RuntimeError("not an AuthzError")
 
     monkeypatch.setattr(main_module, "generate_command", fake_generate)
@@ -413,3 +416,81 @@ def test_module_is_runnable_with_python_dash_m(capsys, monkeypatch):
 
     assert exc_info.value.code == 0
     assert "py-authz" in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------------
+# DX3-21: generate-model --format, diff, check, test
+# ----------------------------------------------------------------------
+
+
+def test_main_generate_model_dsl_format(patch_cli_entry):
+    _run_main(["generate-model", "--format", "dsl"])
+
+    assert patch_cli_entry["generate"] == [{"output": None, "validate": True, "fmt": "dsl"}]
+
+
+@pytest.fixture
+def inspect_calls(monkeypatch):
+    seen = {}
+
+    def fake(name, code):
+        async def run(*args, **kwargs):
+            seen[name] = (args, kwargs)
+            return code
+
+        return run
+
+    def install(codes):
+        for name in ("diff", "check", "test"):
+            monkeypatch.setattr(main_module, f"{name}_command", fake(name, codes.get(name, 0)))
+        return seen
+
+    return install
+
+
+def test_main_diff_check_test_dispatch(patch_cli_entry, inspect_calls):
+    seen = inspect_calls({})
+
+    _run_main(["diff", "--module", "app.models", "--store-id", "s1", "--exit-code", "--json"])
+    _run_main(
+        [
+            "check",
+            "user:anne",
+            "viewer",
+            "doc:1",
+            "--model-id",
+            "m1",
+            "--context",
+            "{}",
+            "--contextual-tuple",
+            "user:anne",
+            "owner",
+            "doc:1",
+            "--consistency",
+            "higher",
+            "--fail-on-deny",
+        ]
+    )
+    _run_main(["test", "a.yaml", "b.yaml", "--testkit", "--verbose"])
+
+    assert patch_cli_entry["load_module"] == ["app.models"]
+    assert seen["diff"] == (
+        (),
+        {"api_url": None, "store_id": "s1", "json_output": True, "exit_code": True},
+    )
+    assert seen["check"][0] == ("user:anne", "viewer", "doc:1")
+    assert seen["check"][1]["contextual_tuples"] == [["user:anne", "owner", "doc:1"]]
+    assert seen["check"][1]["consistency"] == "higher"
+    assert seen["check"][1]["fail_on_deny"] is True
+    assert seen["test"] == (
+        (["a.yaml", "b.yaml"],),
+        {"api_url": None, "testkit": True, "verbose": True, "json_output": False},
+    )
+
+
+def test_main_propagates_a_failing_exit_code(patch_cli_entry, inspect_calls):
+    inspect_calls({"test": 1})
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_main(["test", "a.yaml"])
+    assert exc_info.value.code == 1

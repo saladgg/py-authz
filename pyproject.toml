@@ -67,9 +67,11 @@ postgres = [
   "asyncpg>=0.31.0"
 ]
 
-# Kept for backwards compatibility with existing install instructions —
-# `anyio` is now a core dependency, so this extra adds nothing new.
-cli = []
+# `anyio` (all most commands need) is a core dependency; PyYAML reads
+# `py-authz test` model-test files (DX3-21).
+cli = [
+  "pyyaml>=6.0",
+]
 
 keycloak = [
   # Upper-bounded at <3 (see SEC2-10): PyJWT does JWT/JWKS signature
@@ -91,7 +93,7 @@ prometheus = [
 ]
 
 all = [
-  "py-authz[fastapi,redis,postgres,keycloak,prometheus,otel]",
+  "py-authz[fastapi,redis,postgres,keycloak,prometheus,otel,cli]",
 ]
 
 control-plane = [

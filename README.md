@@ -58,7 +58,8 @@
 - **Audit logging** — optional structured audit trail of every authorization decision.
 - **Retry & resilience** — the OpenFGA HTTP client uses `httpx` with exponential backoff on transient errors.
 - **Strong typing** — full `mypy` coverage and `ruff` (E, F, I, UP, B, C4, SIM, S) enforced in CI.
-- **CLI tooling** — `py-authz generate-model` and `py-authz sync` for CI pipelines.
+- **CLI tooling** — `py-authz generate-model` (JSON or DSL), `sync`, `diff`, `check`
+  and `test` (OpenFGA model-test YAML) for CI pipelines.
 - **Control-plane API + web UI** — optional FastAPI service (`py_authz.control_plane`) for operating a deployment over HTTP: tenant CRUD, model sync/rollback, migrations, audit querying, service accounts, and a dogfooded operator RBAC model — plus a Next.js frontend (`control-panel/`) on top of it.
 
 ---
@@ -518,6 +519,19 @@ Installed as the `py-authz` script (requires the `cli` extra). Run `py-authz
 ```bash
 # Generate the OpenFGA schema from your registered models
 py-authz generate-model --module myapp.authz.models --output model.json
+# ...or as OpenFGA DSL, for review
+py-authz generate-model --module myapp.authz.models --format dsl
+
+# Preview what a sync would change (--exit-code: exit 1 if it would)
+py-authz diff --module myapp.authz.models --store-id $STORE_ID --exit-code
+
+# Assert the model in CI with `fga model test` YAML files. Without
+# --api-url/FGA_API_URL the in-memory testkit runs them (no conditions);
+# with it, each test gets an ephemeral store on that OpenFGA.
+py-authz test --module myapp.authz.models tests/authz/*.fga.yaml
+
+# One-off check against the live store
+py-authz check user:anne viewer document:roadmap --context '{"now": "2026-12-02T00:00:00Z"}'
 
 # Diff + sync to a running OpenFGA instance
 py-authz sync --module myapp.authz.models --api-url http://localhost:8082 --store-id $STORE_ID
