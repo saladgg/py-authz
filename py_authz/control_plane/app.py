@@ -45,7 +45,7 @@ from py_authz.control_plane.routes import tuples as tuples_routes
 from py_authz.control_plane.service_accounts import ServiceAccountStore
 from py_authz.control_plane.settings import ControlPlaneSettings
 from py_authz.core.enforcement import AuthzEngine
-from py_authz.core.exceptions import AuthzError
+from py_authz.core.exceptions import AuthzError, ConfigurationError
 from py_authz.core.locks import InProcessLockManager, RedisLockManager
 from py_authz.core.logging import setup_logging
 from py_authz.core.metrics import Metrics
@@ -405,4 +405,23 @@ def create_app(settings: ControlPlaneSettings | None = None) -> FastAPI:
     for router in API_ROUTERS:
         app.include_router(router, prefix=API_PREFIX)
 
+    if settings.otel_instrument:
+        _instrument_otel(app)
+
     return app
+
+
+def _instrument_otel(app: FastAPI) -> None:
+    """DX3-20: OpenTelemetry server spans for every route. Fails loudly
+    when asked for but not installed, instead of silently not tracing."""
+    try:
+        from opentelemetry.instrumentation.fastapi import (  # type: ignore[import-not-found]
+            FastAPIInstrumentor,
+        )
+    except ImportError as exc:
+        raise ConfigurationError(
+            "CONTROL_PLANE_OTEL=true needs opentelemetry-instrumentation-fastapi "
+            "(pip install opentelemetry-instrumentation-fastapi) and an OTel SDK"
+        ) from exc
+    # Probes and the scrape endpoint would only add noise.
+    FastAPIInstrumentor.instrument_app(app, excluded_urls="livez,readyz,health,metrics")

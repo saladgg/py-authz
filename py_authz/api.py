@@ -442,9 +442,7 @@ class Authz:
         Expand) — the raw `tree.root` node, for debugging a model."""
         relation_name = relation.name if isinstance(relation, Relation) else relation
         kwargs = {"consistency": consistency} if consistency else {}
-        return await self._fga_method("expand")(
-            relation_name, _to_fga_object(resource), **kwargs
-        )
+        return await self._fga_method("expand")(relation_name, _to_fga_object(resource), **kwargs)
 
     async def read_changes(
         self,

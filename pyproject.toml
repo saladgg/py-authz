@@ -91,7 +91,7 @@ prometheus = [
 ]
 
 all = [
-  "py-authz[fastapi,redis,postgres,keycloak,prometheus]",
+  "py-authz[fastapi,redis,postgres,keycloak,prometheus,otel]",
 ]
 
 control-plane = [
@@ -108,6 +108,13 @@ control-plane = [
   "argon2-cffi>=23.1.0",
 ]
 
+# Optional OpenTelemetry tracing (DX3-20): spans from `AuthzEngine` and
+# `OpenFGAClient`, plus W3C `traceparent` on OpenFGA requests. Only the
+# API: the host application installs and configures the SDK/exporter.
+otel = [
+  "opentelemetry-api>=1.30",
+]
+
 # Local-development-only groups (`uv sync --group dev`). Never published.
 [dependency-groups]
 
@@ -117,6 +124,8 @@ test = [
   "pytest-cov>=7.1.0",
   "pytest-asyncio>=1.4.0",
   "Faker>=40.37.0",
+  # In-memory span exporter for the DX3-20 tracing tests.
+  "opentelemetry-sdk>=1.30",
 ]
 
 

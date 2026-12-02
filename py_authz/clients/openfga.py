@@ -1,4 +1,5 @@
 import copy
+import re
 
 import httpx
 
@@ -11,6 +12,7 @@ from py_authz.core.exceptions import (
     ServiceUnavailable,
     UpstreamRequestRejected,
 )
+from py_authz.core.tracing import inject_trace_context, start_span
 from py_authz.core.types import Consistency
 from py_authz.utils.retry import retry_async
 
@@ -40,6 +42,9 @@ class _RetryableStatus(Exception):
 #: OpenFGA's own cap on combined tuple operations (writes + deletes
 #: together) in a single Write request.
 _MAX_TUPLES_PER_WRITE = 100
+
+#: `/stores/<id>` in a request path, for low-cardinality span names (DX3-20).
+_STORE_IN_PATH = re.compile(r"^/stores/[^/?]+")
 
 #: OpenFGA's default `max-checks-per-batch-check` (DX3-19).
 _MAX_CHECKS_PER_BATCH = 50
@@ -462,6 +467,38 @@ class OpenFGAClient:
         `ServiceTimeout`; connect errors → `ServiceUnavailable`; any
         other non-2xx or unexpected failure → `ExternalServiceError`.
         """
+        template = _STORE_IN_PATH.sub("/stores/{store_id}", path.split("?", 1)[0])
+        with start_span(
+            f"OpenFGA {method} {template}",
+            client=True,
+            attributes={
+                "http.request.method": method,
+                "url.template": template,
+                "server.address": httpx.URL(self.api_url).host or None,
+                "openfga.store_id": self.store_id,
+            },
+        ) as span:
+            return await self._traced_request(
+                method,
+                path,
+                json,
+                span,
+                idempotent=idempotent,
+                timeout=timeout,
+                retry_read_timeouts=retry_read_timeouts,
+            )
+
+    async def _traced_request(
+        self,
+        method: str,
+        path: str,
+        json: dict | None,
+        span,
+        *,
+        idempotent: bool,
+        timeout: float | None,
+        retry_read_timeouts: bool,
+    ) -> dict:
         if idempotent:
             retryable: tuple[type[Exception], ...] = (
                 (*_IDEMPOTENT_RETRYABLE, _RetryableStatus)
@@ -471,11 +508,21 @@ class OpenFGAClient:
         else:
             retryable = _NEVER_SENT
 
+        attempts = 0
+
         async def attempt() -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
             kwargs: dict = {"json": json}
             if timeout is not None:
                 kwargs["timeout"] = timeout
+            # DX3-20: W3C trace context, so OpenFGA's spans join the trace.
+            headers = inject_trace_context({})
+            if headers:
+                kwargs["headers"] = headers
             response = await self._client.request(method, path, **kwargs)
+            span.set_attribute("http.response.status_code", response.status_code)
+            span.set_attribute("py_authz.retries", attempts - 1)
             if idempotent and response.status_code in _RETRYABLE_STATUSES:
                 raise _RetryableStatus(response)
             return response

@@ -32,6 +32,7 @@
 - [Keycloak JWT Validation](#keycloak-jwt-validation)
 - [Caching](#caching)
 - [More Queries](#more-queries)
+- [Tracing](#tracing)
 - [Multi-Tenancy](#multi-tenancy)
 - [Control-Plane API](#control-plane-api)
 - [CLI](#cli)
@@ -145,6 +146,9 @@ pip install "py-authz[cli]"
 
 # Prometheus exporter for the built-in metrics (py_authz.core.prometheus)
 pip install "py-authz[prometheus]"
+
+# OpenTelemetry spans + trace propagation to OpenFGA (bring your own SDK)
+pip install "py-authz[otel]"
 
 # Everything
 pip install "py-authz[all]"
@@ -385,6 +389,25 @@ await authz.read_changes(type="document", page_size=100)
 ```
 
 A client-wide default: `OpenFGAConnection(url, consistency=Consistency.HIGHER_CONSISTENCY)`.
+
+---
+
+## Tracing
+
+With `py-authz[otel]` installed and an OpenTelemetry SDK configured in your
+app, py-authz emits spans and sends W3C `traceparent` to OpenFGA, so
+OpenFGA's own spans join the same trace. Without an SDK it costs nothing.
+
+| Span | Attributes |
+| ---- | ---------- |
+| `py_authz.enforce` | relation, object type, tenant id, `cache_hit`, `allowed` |
+| `py_authz.bulk_enforce`, `py_authz.list_objects` | batch size / result count |
+| `py_authz.cache.get`, `py_authz.cache.set` | `cache_hit` |
+| `OpenFGA POST /stores/{store_id}/check` (client) | method, route, server, store id, status, retries |
+
+User and object ids are never span attributes. A denial is a normal
+result, not an error status. For server spans in the control plane, set
+`CONTROL_PLANE_OTEL=true` and install `opentelemetry-instrumentation-fastapi`.
 
 ---
 

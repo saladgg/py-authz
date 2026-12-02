@@ -164,7 +164,22 @@ IDs match that file.
   - The testkit implements `list_users`.
   - There is a live test for batch-check, list-users and read-changes
     (run with `make test-live`).
-- [ ] **DX3-20 — Optional OpenTelemetry tracing extra.**
+- [x] **DX3-20 — Optional OpenTelemetry tracing extra.**
+  Shipped (batch 5), design note
+  [`docs/design/dx3-20-opentelemetry.md`](../design/dx3-20-opentelemetry.md):
+  - The `py-authz[otel]` extra installs `opentelemetry-api` only, and
+    `py_authz/core/tracing.py` is a no-op without it.
+  - Spans:
+    - `py_authz.enforce`, `py_authz.bulk_enforce` and
+      `py_authz.list_objects`;
+    - `py_authz.cache.get` and `py_authz.cache.set`;
+    - a CLIENT span per OpenFGA call, named after its route template
+      (`{store_id}`).
+  - Spans carry no user or object ids. A denial is not an error.
+  - `traceparent` is injected into every OpenFGA request.
+  - `CONTROL_PLANE_OTEL=true` instruments the API with
+    `FastAPIInstrumentor`, and fails loudly if it isn't installed.
+  - Tested with the SDK's in-memory exporter.
 - [ ] **DX3-21 — DSL output, `py-authz test`/`check`/`diff`.**
 - [x] **DX3-22 — `py-authz audit purge`.**
   Shipped (batch 5), design note

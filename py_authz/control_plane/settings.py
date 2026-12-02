@@ -144,6 +144,12 @@ class ControlPlaneSettings:
     prometheus_metrics: bool = False
     metrics_token: str | None = None
 
+    #: Instrument the API with OpenTelemetry server spans (DX3-20). Needs
+    #: `opentelemetry-instrumentation-fastapi` installed next to your
+    #: OTel SDK; py-authz's own spans (decisions, OpenFGA calls) need only
+    #: the `otel` extra and are emitted whenever an SDK is configured.
+    otel_instrument: bool = False
+
     #: Credentials for the product OpenFGA (SEC3-5): `FGA_API_TOKEN` (a
     #: preshared key), or `FGA_CLIENT_ID`/`FGA_CLIENT_SECRET`/
     #: `FGA_TOKEN_URL` (+ `FGA_API_AUDIENCE`, `FGA_API_SCOPES`) for OIDC.
@@ -212,6 +218,7 @@ class ControlPlaneSettings:
             expose_docs=_env_bool("CONTROL_PLANE_EXPOSE_DOCS", False),
             prometheus_metrics=_env_bool("CONTROL_PLANE_PROMETHEUS_METRICS", False),
             metrics_token=os.environ.get("CONTROL_PLANE_METRICS_TOKEN") or None,
+            otel_instrument=_env_bool("CONTROL_PLANE_OTEL", False),
             rbac_cache_ttl=int(os.environ.get("CONTROL_PLANE_RBAC_CACHE_TTL", "5")),
             operator_login_interval=int(
                 os.environ.get("CONTROL_PLANE_OPERATOR_LOGIN_INTERVAL", "300")

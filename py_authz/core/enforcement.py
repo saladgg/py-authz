@@ -17,6 +17,7 @@ from py_authz.core.exceptions import (
 )
 from py_authz.core.logging import logger
 from py_authz.core.protocols import FGAClientProtocol
+from py_authz.core.tracing import start_span
 from py_authz.core.types import (
     AuthzExplanation,
     AuthzRequest,
@@ -241,6 +242,18 @@ class AuthzEngine:
             AuthorizationDenied:
                 If access is denied and raise_on_denied resolves to True.
         """
+        with start_span(
+            "py_authz.enforce",
+            attributes={
+                "py_authz.relation": request.action,
+                "py_authz.object_type": getattr(request.resource, "type", None),
+                "py_authz.tenant_id": self.tenant_id,
+            },
+            expected=(AuthorizationDenied, InvalidAuthzRequest),
+        ) as span:
+            return await self._enforce(request, raise_on_denied=raise_on_denied, span=span)
+
+    async def _enforce(self, request: AuthzRequest, *, raise_on_denied: bool | None, span) -> bool:
 
         self._validate_request(request)
 
@@ -262,6 +275,8 @@ class AuthzEngine:
 
             if cached is not None:
                 cache_hit = True
+                span.set_attribute("py_authz.cache_hit", True)
+                span.set_attribute("py_authz.allowed", bool(cached))
                 duration = (time.time() - start) * 1000
 
                 # Building/serializing this payload has a real cost
@@ -301,6 +316,8 @@ class AuthzEngine:
             [t.to_fga() for t in request.contextual_tuples] if request.contextual_tuples else None
         )
         allowed = await self._check_upstream(request, cache_key, cacheable, contextual)
+        span.set_attribute("py_authz.cache_hit", False)
+        span.set_attribute("py_authz.allowed", bool(allowed))
 
         duration = (time.time() - start) * 1000
 
@@ -435,7 +452,10 @@ class AuthzEngine:
         key rotation)."""
         assert self.cache is not None  # noqa: S101 — callers check first
         try:
-            return await self.cache.get(cache_key)
+            with start_span("py_authz.cache.get") as span:
+                value = await self.cache.get(cache_key)
+                span.set_attribute("py_authz.cache_hit", value is not None)
+                return value
         except Exception:
             logger.exception(
                 json.dumps(
@@ -453,7 +473,8 @@ class AuthzEngine:
         failure must never affect the decision just made."""
         assert self.cache is not None  # noqa: S101 — callers check first
         try:
-            await self.cache.set(cache_key, allowed, ttl=self.cache_ttl)
+            with start_span("py_authz.cache.set"):
+                await self.cache.set(cache_key, allowed, ttl=self.cache_ttl)
         except Exception:
             logger.exception(
                 json.dumps(
@@ -834,13 +855,18 @@ class AuthzEngine:
 
         contextual = [t.to_fga() for t in contextual_tuples] if contextual_tuples else None
 
-        objects = await self.fga_client.list_objects(
-            user=user.id,
-            relation=relation,
-            type=resource_type,
-            contextual_tuples=contextual,
-            context=context,
-        )
+        with start_span(
+            "py_authz.list_objects",
+            attributes={"py_authz.relation": relation, "py_authz.object_type": resource_type},
+        ) as span:
+            objects = await self.fga_client.list_objects(
+                user=user.id,
+                relation=relation,
+                type=resource_type,
+                contextual_tuples=contextual,
+                context=context,
+            )
+            span.set_attribute("py_authz.result_count", len(objects))
 
         duration = (time.time() - start) * 1000
 
@@ -909,6 +935,12 @@ class AuthzEngine:
             list[BulkAuthzResult]: one result per input request, **in input
             order**.
         """
+        with start_span("py_authz.bulk_enforce", attributes={"py_authz.batch_size": len(requests)}):
+            return await self._bulk_enforce(requests, concurrency)
+
+    async def _bulk_enforce(
+        self, requests: list[AuthzRequest], concurrency: int
+    ) -> list[BulkAuthzResult]:
         results: list[BulkAuthzResult | None] = [None] * len(requests)
         pending: list[int] = []
         for index, request in enumerate(requests):
