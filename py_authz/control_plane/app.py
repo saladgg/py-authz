@@ -14,6 +14,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
+import asyncpg
 from fastapi import FastAPI
 
 from py_authz.adapters.oidc import OIDCJWTValidator
@@ -118,22 +119,27 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
                 ", ".join(pending),
             )
 
-    pool = {
-        "pool_min_size": settings.postgres_pool_min_size,
-        "pool_max_size": settings.postgres_pool_max_size,
-    }
-    app.state.tenant_store = PostgresTenantStore(settings.postgres_dsn, **pool)
-    app.state.model_registry = PostgresModelRegistry(settings.postgres_dsn, **pool)
-    app.state.audit_query = PostgresAuditQuery(settings.postgres_dsn, **pool)
-    app.state.service_account_store = ServiceAccountStore(settings.postgres_dsn, **pool)
-    app.state.operator_store = OperatorStore(
+    # REL3-14: one pool for every store (it used to be one pool per store,
+    # eight in all), sized by CONTROL_PLANE_PG_POOL_MIN_SIZE/MAX_SIZE.
+    pg_pool = await asyncpg.create_pool(
         settings.postgres_dsn,
-        login_interval=settings.operator_login_interval,
-        pool_min_size=settings.postgres_pool_min_size,
-        pool_max_size=settings.postgres_pool_max_size,
+        min_size=settings.postgres_pool_min_size,
+        max_size=settings.postgres_pool_max_size,
+        command_timeout=5.0,
     )
-    app.state.model_version_store = ModelVersionStore(settings.postgres_dsn, **pool)
-    app.state.job_store = JobStore(settings.postgres_dsn, **pool)
+    stack.push_async_callback(pg_pool.close)
+    app.state._pg_pool = pg_pool
+
+    dsn = settings.postgres_dsn
+    app.state.tenant_store = PostgresTenantStore(dsn, pool=pg_pool)
+    app.state.model_registry = PostgresModelRegistry(dsn, pool=pg_pool)
+    app.state.audit_query = PostgresAuditQuery(dsn, pool=pg_pool)
+    app.state.service_account_store = ServiceAccountStore(dsn, pool=pg_pool)
+    app.state.operator_store = OperatorStore(
+        dsn, pool=pg_pool, login_interval=settings.operator_login_interval
+    )
+    app.state.model_version_store = ModelVersionStore(dsn, pool=pg_pool)
+    app.state.job_store = JobStore(dsn, pool=pg_pool)
     for name in _STORE_STATE_NAMES:
         store = getattr(app.state, name)
         await store.connect()
@@ -141,7 +147,7 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
 
     # Batched (REL3-16): `log()` only enqueues; a worker COPYs batches.
     audit_logger = BatchingAuditLogger(
-        PostgresAuditLogger(settings.postgres_dsn, **pool), metrics=app.state.metrics
+        PostgresAuditLogger(dsn, pool=pg_pool), metrics=app.state.metrics
     )
     await audit_logger.connect()
     # Registered before every audit-producing engine below, so it closes

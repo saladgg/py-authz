@@ -101,14 +101,14 @@ class ControlPlaneSettings:
     service_account_rate_limit_max_attempts: int = 5
     service_account_rate_limit_lockout_seconds: int = 300
 
-    # -- Postgres pools (REL3-14). Every control-plane store opens its own
-    #    pool; these used to be fixed at min == max (10/5 each), so one
-    #    replica opened ~60 connections at boot with no way to tune it —
-    #    two replicas or a rolling deploy exhausted Postgres's default
-    #    `max_connections=100`. Now each starts with `min` and grows on
+    # -- Postgres pool (REL3-14). One pool per replica, shared by every
+    #    control-plane store and the audit writer. Each store used to open
+    #    its own fixed-size pool, ~60 connections per replica at boot,
+    #    enough for two replicas to exhaust Postgres's default
+    #    `max_connections=100`. The pool starts at `min` and grows on
     #    demand up to `max`. --
     postgres_pool_min_size: int = 1
-    postgres_pool_max_size: int = 5
+    postgres_pool_max_size: int = 10
 
     #: Run the bundled DDL (`apply_schema()`) at startup (REL3-10 part).
     #: Set false in production and apply schema out of band, so replicas
@@ -207,7 +207,7 @@ class ControlPlaneSettings:
                 os.environ.get("CONTROL_PLANE_SA_RATE_LIMIT_LOCKOUT_SECONDS", "300")
             ),
             postgres_pool_min_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MIN_SIZE", "1")),
-            postgres_pool_max_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MAX_SIZE", "5")),
+            postgres_pool_max_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MAX_SIZE", "10")),
             apply_schema_on_startup=_env_bool("CONTROL_PLANE_APPLY_SCHEMA", True),
             expose_docs=_env_bool("CONTROL_PLANE_EXPOSE_DOCS", False),
             prometheus_metrics=_env_bool("CONTROL_PLANE_PROMETHEUS_METRICS", False),

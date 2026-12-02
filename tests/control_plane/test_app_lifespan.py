@@ -64,6 +64,21 @@ def patched(monkeypatch, events):
         monkeypatch.setattr(app_module, name, store_class(name))
     monkeypatch.setattr(app_module, "JobStore", store_class("JobStore", interrupted=2))
 
+    class FakePool:
+        def __init__(self, dsn, **settings):
+            self.settings = settings
+
+        async def close(self):
+            events.append("close:pg_pool")
+
+    class FakeAsyncpg:
+        @staticmethod
+        async def create_pool(dsn, **settings):
+            events.append("create:pg_pool")
+            return FakePool(dsn, **settings)
+
+    monkeypatch.setattr(app_module, "asyncpg", FakeAsyncpg)
+
     async def fake_apply_schema(dsn):
         events.append("apply_schema")
 
@@ -127,7 +142,10 @@ def test_lifespan_wires_everything_and_tears_down_in_reverse(patched, events):
         assert isinstance(state.tenant_manager.lock_manager, RedisLockManager)
         assert state.redis_cache is not None
         assert set(state.readiness_checks) == {"postgres", "openfga", "redis"}
-        assert state.tenant_store.pool == {"pool_min_size": 1, "pool_max_size": 5}
+        # REL3-14: one shared pool for every store and the audit writer.
+        assert state._pg_pool.settings == {"min_size": 1, "max_size": 10, "command_timeout": 5.0}
+        for name in app_module._STORE_STATE_NAMES:
+            assert getattr(state, name).pool["pool"] is state._pg_pool
         # REL3-16: decisions are batched in front of the Postgres writer.
         assert isinstance(state._audit_logger, BatchingAuditLogger)
         # REL3-19: a short-TTL RBAC decision cache, invalidated per identity.
@@ -140,7 +158,12 @@ def test_lifespan_wires_everything_and_tears_down_in_reverse(patched, events):
         assert client.get("/livez").status_code == 200
 
     connects = [e.split(":", 1)[1] for e in events if e.startswith("connect:")]
-    closes = [e.split(":", 1)[1] for e in events if e.startswith("close:") and e != "close:redis"]
+    assert events[-1] == "close:pg_pool"  # opened first, closed last
+    closes = [
+        e.split(":", 1)[1]
+        for e in events
+        if e.startswith("close:") and e not in ("close:redis", "close:pg_pool")
+    ]
     assert closes == list(reversed(connects))
     # Redis closes before the stores opened ahead of it.
     assert events.index("close:redis") < events.index("close:PostgresAuditLogger")
