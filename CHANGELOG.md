@@ -5,6 +5,77 @@ Breaking changes and upgrade steps for each release are collected in
 
 <!-- version list -->
 
+## v2.3.0 (2026-12-02)
+
+### Chores
+
+- **env**: Bring .env.example up to date with batch 5
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+### Documentation
+
+- Batch 5 status stamps, OpenFGA auth, shared pool, model pinning, images, upgrading notes
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **todos**: Round 3 backlogs 10-13 fully shipped
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+### Features
+
+- Consistency, ListUsers, BatchCheck and ReadChanges; bulk_enforce via batch-check in input order
+  (DX3-19) ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- Optional OpenTelemetry tracing extra with OpenFGA trace propagation (DX3-20)
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- Shared OpenFGAConnection, OpenFGA auth, ModelLifecycle and per-tenant model pinning
+  (ARCH3-11/12/13, SEC3-5) ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **adapters**: Django, DRF, Flask and ASGI adapters (DX3-18)
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **audit**: Batched retention via PostgresAuditQuery.purge and `py-authz audit purge` (DX3-22)
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **cli**: DSL output, py-authz test/check/diff for model tooling (DX3-21)
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **control-plane**: One shared Postgres pool for every store and the audit writer (REL3-14)
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **control-plane,panel**: OpenAPI response models, generated panel types, reads off Server Actions
+  (ARCH3-18) ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **docker**: Reference images for the control plane and panel; OpenFGA on Postgres in compose
+  (REL3-23) ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **modeling**: OpenFGA conditions in models, grants and the testkit (DX3-17)
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+- **panel**: Error boundaries, inline API errors, real pagination, mobile nav, a11y (DX3-13..16)
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+### Testing
+
+- Fix CI failures from registry pinning and global model registration
+  ([#30](https://github.com/saladgg/py-authz/pull/30),
+  [`5bdc2ba`](https://github.com/saladgg/py-authz/commit/5bdc2ba677daf39ed6c83236b902a9fa7ae44e61))
+
+
 ## v2.2.0 (2026-11-27)
 
 ### Features
