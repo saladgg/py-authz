@@ -1,4 +1,5 @@
 import "server-only";
+import { unstable_rethrow } from "next/navigation";
 
 import { apiFetch } from "./api";
 import { publicErrorMessage, publicErrorStatus } from "./errors";
@@ -24,6 +25,7 @@ export async function proxyRead(
     const data = await apiFetch<unknown>(path, { session, searchParams });
     return Response.json(data, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    unstable_rethrow(error);
     return Response.json(
       { detail: publicErrorMessage(error) },
       { status: publicErrorStatus(error) },

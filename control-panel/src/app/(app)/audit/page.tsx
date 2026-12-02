@@ -6,9 +6,12 @@ import { AuditFilterBar } from "@/components/app/audit-filter-bar";
 import { AllowedBadge } from "@/components/app/status-badge";
 import { DataTable } from "@/components/app/data-table";
 import { PageHeader } from "@/components/app/page-header";
+import { CursorPagination } from "@/components/app/pagination";
 import { Button } from "@/components/ui/button";
-import { ApiError, apiFetch } from "@/lib/api";
-import type { AuditLogEntry, ListResponse } from "@/lib/types";
+import { LoadError } from "@/components/app/load-error";
+import { apiFetch } from "@/lib/api";
+import { load } from "@/lib/load";
+import type { AuditLogEntry, AuditLogPage } from "@/lib/types";
 
 const PAGE_SIZE = 50;
 
@@ -20,13 +23,11 @@ export default async function AuditLogPage({
   searchParams: Promise<SearchParams>;
 }) {
   const params = await searchParams;
-  const offset = Number(params.offset ?? "0") || 0;
+  // REL3-15 keyset paging: `cursor` is the previous page's `next_cursor`.
+  const cursor = params.cursor || undefined;
 
-  let entries: AuditLogEntry[] = [];
-  let accessError: string | null = null;
-
-  try {
-    const result = await apiFetch<ListResponse<AuditLogEntry>>("/api/v1/audit-logs", {
+  const result = await load(
+    apiFetch<AuditLogPage>("/api/v1/audit-logs", {
       searchParams: {
         tenant_id: params.tenant_id,
         user_id: params.user_id,
@@ -34,19 +35,14 @@ export default async function AuditLogPage({
         resource: params.resource,
         allowed: params.allowed,
         limit: PAGE_SIZE,
-        offset,
+        cursor,
       },
-    });
-    entries = result.items;
-  } catch (error) {
-    accessError =
-      error instanceof ApiError && error.status === 403
-        ? "Filtering across every tenant requires system#auditor — try adding a tenant_id, or ask for that role."
-        : "Failed to load the audit log.";
-  }
+    }),
+  );
+  const entries: AuditLogEntry[] = result.ok ? result.data.items : [];
 
   const exportQuery = new URLSearchParams(
-    Object.entries(params).filter(([key, value]) => key !== "offset" && value) as [string, string][],
+    Object.entries(params).filter(([key, value]) => key !== "cursor" && key !== "offset" && value) as [string, string][],
   ).toString();
 
   return (
@@ -80,8 +76,12 @@ export default async function AuditLogPage({
         <AuditFilterBar />
       </div>
 
-      {accessError ? (
-        <p className="text-sm text-destructive">{accessError}</p>
+      {!result.ok ? (
+        <LoadError
+          title="Couldn't load the audit log"
+          result={result}
+          forbidden="Filtering across every tenant requires system#auditor — try adding a tenant_id, or ask for that role."
+        />
       ) : (
         <>
           <DataTable
@@ -106,37 +106,14 @@ export default async function AuditLogPage({
             emptyMessage="No audit events match these filters."
           />
 
-          <div className="mt-4 flex justify-between">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={offset === 0}
-              className={offset === 0 ? "pointer-events-none opacity-50" : ""}
-              render={<Link href={buildPageLink(params, Math.max(0, offset - PAGE_SIZE))} />}
-            >
-              Previous
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={entries.length < PAGE_SIZE}
-              className={entries.length < PAGE_SIZE ? "pointer-events-none opacity-50" : ""}
-              render={<Link href={buildPageLink(params, offset + PAGE_SIZE)} />}
-            >
-              Next
-            </Button>
-          </div>
+          <CursorPagination
+            basePath="/audit"
+            params={params}
+            atStart={!cursor}
+            nextCursor={result.ok ? result.data.next_cursor : null}
+          />
         </>
       )}
     </div>
   );
-}
-
-function buildPageLink(params: SearchParams, offset: number): string {
-  const next = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value && key !== "offset") next.set(key, value);
-  }
-  next.set("offset", String(offset));
-  return `/audit?${next.toString()}`;
 }

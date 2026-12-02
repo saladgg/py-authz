@@ -123,8 +123,8 @@ export function CreateServiceAccountDialog() {
                   rows={2}
                 />
               </div>
-              <div className="grid gap-2">
-                <Label>Scopes</Label>
+              <div role="group" aria-labelledby="sa-scopes" className="grid gap-2">
+                <Label id="sa-scopes">Scopes</Label>
                 {COMMON_SCOPES.map((scope) => (
                   <label key={scope} className="flex items-center gap-2 text-sm">
                     <Checkbox

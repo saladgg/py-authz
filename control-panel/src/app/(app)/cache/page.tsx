@@ -3,23 +3,17 @@ import { DataTable } from "@/components/app/data-table";
 import { PageHeader } from "@/components/app/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ApiError, apiFetch } from "@/lib/api";
+import { LoadError } from "@/components/app/load-error";
+import { apiFetch } from "@/lib/api";
+import { load } from "@/lib/load";
 import type { CacheStats, MetricsSnapshot } from "@/lib/types";
 
 export default async function CachePage() {
-  let stats: CacheStats | null = null;
-  let statsError: string | null = null;
-  try {
-    stats = await apiFetch<CacheStats>("/api/v1/cache/stats");
-  } catch (error) {
-    statsError =
-      error instanceof ApiError && error.status === 503
-        ? "No Redis cache is configured for this deployment."
-        : "Failed to load cache stats.";
-  }
-
-  const metrics = await apiFetch<MetricsSnapshot>("/api/v1/metrics").catch(() => null);
-
+  const [statsResult, metricsResult] = await Promise.all([
+    load(apiFetch<CacheStats>("/api/v1/cache/stats")),
+    load(apiFetch<MetricsSnapshot>("/api/v1/metrics")),
+  ]);
+  const metrics = metricsResult.ok ? metricsResult.data : null;
   const durationRows = metrics ? Object.entries(metrics.durations) : [];
 
   return (
@@ -32,14 +26,22 @@ export default async function CachePage() {
             <CardTitle className="text-base">Cache</CardTitle>
           </CardHeader>
           <CardContent>
-            {statsError ? (
-              <Alert variant="destructive">
-                <AlertTitle>Unavailable</AlertTitle>
-                <AlertDescription>{statsError}</AlertDescription>
-              </Alert>
+            {!statsResult.ok ? (
+              statsResult.status === 503 ? (
+                <Alert>
+                  <AlertTitle>Not configured</AlertTitle>
+                  <AlertDescription>No Redis cache is configured for this deployment.</AlertDescription>
+                </Alert>
+              ) : (
+                <LoadError
+                  title="Unavailable"
+                  result={statsResult}
+                  forbidden="You need system#auditor (or higher) to view cache stats."
+                />
+              )
             ) : (
               <div className="text-2xl font-semibold">
-                {stats?.key_count ?? "—"} <span className="text-sm font-normal text-muted-foreground">keys cached</span>
+                {statsResult.data.key_count ?? "—"} <span className="text-sm font-normal text-muted-foreground">keys cached</span>
               </div>
             )}
           </CardContent>
@@ -62,9 +64,9 @@ export default async function CachePage() {
                   <p className="text-muted-foreground">No counters recorded yet.</p>
                 ) : null}
               </ul>
-            ) : (
-              <p className="text-sm text-muted-foreground">Failed to load metrics.</p>
-            )}
+            ) : !metricsResult.ok ? (
+              <LoadError title="Couldn't load metrics" result={metricsResult} />
+            ) : null}
           </CardContent>
         </Card>
       </div>

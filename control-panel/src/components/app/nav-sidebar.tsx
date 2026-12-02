@@ -41,11 +41,18 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/cache", label: "Cache & Performance", icon: Gauge, requiredSystemRole: "auditor" },
 ];
 
-export function NavSidebar({ systemRole }: { systemRole: Role | null }) {
+export function NavSidebar({
+  systemRole,
+  onNavigate,
+}: {
+  systemRole: Role | null;
+  /** Called after a link is clicked (the mobile sheet closes itself). */
+  onNavigate?: () => void;
+}) {
   const pathname = usePathname();
 
   return (
-    <nav className="flex flex-col gap-1 p-3">
+    <nav aria-label="Main" className="flex flex-col gap-1 p-3">
       {NAV_ITEMS.filter(
         (item) => !item.requiredSystemRole || roleSatisfies(systemRole, item.requiredSystemRole),
       ).map((item) => {
@@ -55,6 +62,8 @@ export function NavSidebar({ systemRole }: { systemRole: Role | null }) {
           <Link
             key={item.href}
             href={item.href}
+            aria-current={active ? "page" : undefined}
+            onClick={onNavigate}
             className={cn(
               "flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors",
               active

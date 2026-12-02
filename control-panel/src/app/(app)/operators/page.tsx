@@ -1,40 +1,28 @@
 import { DataTable } from "@/components/app/data-table";
 import { PageHeader } from "@/components/app/page-header";
 import { RolesPanel } from "@/components/app/roles-panel";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ApiError, apiFetch } from "@/lib/api";
+import { LoadError } from "@/components/app/load-error";
+import { apiFetch } from "@/lib/api";
+import { load } from "@/lib/load";
+import { listAllTenantIds } from "@/lib/tenants";
 import type { ListResponse, Operator } from "@/lib/types";
 
 export default async function OperatorsPage() {
-  let operators: Operator[] = [];
-  let tenantIds: string[] = [];
-  let accessError: string | null = null;
+  const [operators, tenants] = await Promise.all([
+    load(apiFetch<ListResponse<Operator>>("/api/v1/operators")),
+    load(listAllTenantIds()),
+  ]);
 
-  try {
-    const [operatorsResult, tenantsResult] = await Promise.all([
-      apiFetch<ListResponse<Operator>>("/api/v1/operators"),
-      apiFetch<ListResponse<string>>("/api/v1/tenants", { searchParams: { limit: 500 } }).catch(() => ({
-        items: [] as string[],
-      })),
-    ]);
-    operators = operatorsResult.items;
-    tenantIds = tenantsResult.items;
-  } catch (error) {
-    accessError =
-      error instanceof ApiError && error.status === 403
-        ? "You need system#auditor (or higher) to view operators."
-        : "Failed to load operators.";
-  }
-
-  if (accessError) {
+  if (!operators.ok) {
     return (
       <div>
         <PageHeader title="Operators & Roles" />
-        <Alert variant="destructive">
-          <AlertTitle>Couldn&apos;t load this screen</AlertTitle>
-          <AlertDescription>{accessError}</AlertDescription>
-        </Alert>
+        <LoadError
+          title="Couldn't load this screen"
+          result={operators}
+          forbidden="You need system#auditor (or higher) to view operators."
+        />
       </div>
     );
   }
@@ -51,7 +39,12 @@ export default async function OperatorsPage() {
           <CardTitle className="text-base">Role assignment</CardTitle>
         </CardHeader>
         <CardContent>
-          <RolesPanel tenantIds={tenantIds} />
+          {tenants.ok ? null : (
+            <div className="mb-4">
+              <LoadError title="Couldn't load tenants" result={tenants} />
+            </div>
+          )}
+          <RolesPanel tenantIds={tenants.ok ? tenants.data : []} />
         </CardContent>
       </Card>
 
@@ -70,7 +63,7 @@ export default async function OperatorsPage() {
               cell: (o: Operator) => new Date(o.created_at).toLocaleString(),
             },
           ]}
-          rows={operators}
+          rows={operators.data.items}
           rowKey={(o) => String(o.id)}
           emptyMessage="No operators have logged in yet."
         />

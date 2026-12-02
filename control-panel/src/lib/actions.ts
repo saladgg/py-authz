@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { unstable_rethrow } from "next/navigation";
 
 import { apiAction } from "./api";
 import { publicErrorMessage } from "./errors";
@@ -19,6 +20,7 @@ async function run<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
   try {
     return { success: true, data: await fn() };
   } catch (error) {
+    unstable_rethrow(error);
     // ARCH3-18: never forward a raw `error.message` (it can name the
     // internal API host or carry `ECONNREFUSED` details).
     return { success: false, error: publicErrorMessage(error) };

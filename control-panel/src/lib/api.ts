@@ -8,8 +8,8 @@ export class ApiError extends Error {
   status: number;
   body: unknown;
 
-  constructor(status: number, body: unknown, message?: string) {
-    super(message ?? `Control-plane API request failed with status ${status}`);
+  constructor(status: number, body: unknown, message?: string, options?: { cause?: unknown }) {
+    super(message ?? `Control-plane API request failed with status ${status}`, options);
     this.status = status;
     this.body = body;
   }
@@ -60,21 +60,36 @@ function buildUrl(path: string, searchParams?: ApiFetchOptions["searchParams"]):
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
   const session = options.session ?? (await requireSession());
 
-  const res = await fetch(buildUrl(path, options.searchParams), {
-    method: options.method ?? "GET",
-    headers: {
-      Authorization: `Bearer ${session.accessToken}`,
-      ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    // Every screen here shows live operational state (tenant lists, job
-    // status, audit trail, cache stats) — none of it should ever be
-    // served from Next.js's own fetch cache.
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(buildUrl(path, options.searchParams), {
+      method: options.method ?? "GET",
+      headers: {
+        Authorization: `Bearer ${session.accessToken}`,
+        ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      // Every screen here shows live operational state (tenant lists, job
+      // status, audit trail, cache stats) — none of it should ever be
+      // served from Next.js's own fetch cache.
+      cache: "no-store",
+    });
+  } catch (cause) {
+    // DX3-13: a refused/reset connection becomes an ApiError (502), so
+    // callers handle one error type; `cause` keeps the detail for logs.
+    throw new ApiError(502, null, "Couldn't reach the control-plane API.", { cause });
+  }
 
   const text = await res.text();
-  const data: unknown = text ? JSON.parse(text) : null;
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // A proxy's HTML 502 page, say. Never surface the raw body.
+      throw new ApiError(res.ok ? 502 : res.status, null, `Unexpected non-JSON response (${res.status}).`);
+    }
+  }
 
   if (!res.ok) {
     const detail =

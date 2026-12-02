@@ -4,10 +4,12 @@ import { ModelSchemaView, type OpenFgaModel } from "@/components/app/model-schem
 import { PageHeader } from "@/components/app/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { LoadError } from "@/components/app/load-error";
 import { apiFetch } from "@/lib/api";
+import { load } from "@/lib/load";
 
 export default async function ModelsPage() {
-  const model = await apiFetch<OpenFgaModel>("/api/v1/models").catch(() => null);
+  const model = await load(apiFetch<OpenFgaModel>("/api/v1/models"));
 
   return (
     <div>
@@ -27,10 +29,10 @@ export default async function ModelsPage() {
         </AlertDescription>
       </Alert>
 
-      {model ? (
-        <ModelSchemaView model={model} />
+      {model.ok ? (
+        <ModelSchemaView model={model.data} />
       ) : (
-        <p className="text-sm text-muted-foreground">Failed to load the registered model.</p>
+        <LoadError title="Couldn't load the registered model" result={model} />
       )}
     </div>
   );

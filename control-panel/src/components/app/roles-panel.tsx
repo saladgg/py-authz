@@ -124,9 +124,11 @@ function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantI
         <>
           <div className="flex flex-wrap items-end gap-2">
             <div className="grid gap-1">
-              <label className="text-xs font-medium text-muted-foreground">Subject type</label>
+              <label htmlFor="role-subject-kind" className="text-xs font-medium text-muted-foreground">
+                Subject type
+              </label>
               <Select value={subjectKind} onValueChange={(v) => setSubjectKind(v as SubjectKind)}>
-                <SelectTrigger className="w-40">
+                <SelectTrigger id="role-subject-kind" className="w-40">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -136,10 +138,11 @@ function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantI
               </Select>
             </div>
             <div className="grid gap-1">
-              <label className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="role-subject" className="text-xs font-medium text-muted-foreground">
                 {subjectKind === "user" ? "Subject (OIDC sub)" : "Service account id"}
               </label>
               <Input
+                id="role-subject"
                 placeholder={subjectKind === "user" ? "alice" : "sa_…"}
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
@@ -147,9 +150,11 @@ function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantI
               />
             </div>
             <div className="grid gap-1">
-              <label className="text-xs font-medium text-muted-foreground">Role</label>
+              <label htmlFor="role-role" className="text-xs font-medium text-muted-foreground">
+                Role
+              </label>
               <Select value={role} onValueChange={(v) => setRole(v as Role)}>
-                <SelectTrigger className="w-36">
+                <SelectTrigger id="role-role" className="w-36">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
