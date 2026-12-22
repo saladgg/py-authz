@@ -81,6 +81,8 @@ services:
       - "8081:8080" # Host: 8081 → Keycloak admin + OIDC endpoints
     volumes:
       - ./docker/keycloak/realm.json:/opt/keycloak/data/import/realm.json:ro
+      # The sign-in pages' look (realm.json selects it as `loginTheme`).
+      - ./docker/keycloak/themes/py-authz:/opt/keycloak/themes/py-authz:ro
     healthcheck:
       # No curl/wget in this image, but bash is present — use bash's
       # built-in /dev/tcp to hit the management-interface health/ready
