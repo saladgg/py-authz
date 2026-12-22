@@ -21,8 +21,8 @@ class FakeOperatorStore:
     def __init__(self, operators=None):
         self._operators = operators or []
 
-    async def list(self):
-        return self._operators
+    async def list(self, *, limit, offset):
+        return self._operators[offset : offset + limit]
 
 
 class FakeServiceAccount:
@@ -102,6 +102,8 @@ async def test_list_operators_requires_system_auditor(client, app, rbac_authz):
     resp = client.get("/api/v1/operators")
     assert resp.status_code == 200
     assert resp.json()["items"][0]["subject"] == "alice"
+    assert client.get("/api/v1/operators?offset=1").json()["items"] == []
+    assert client.get("/api/v1/operators?limit=501").status_code == 422
 
 
 @pytest.mark.asyncio

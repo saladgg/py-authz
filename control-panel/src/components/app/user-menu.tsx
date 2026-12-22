@@ -24,11 +24,18 @@ export function UserMenu({ principal }: { principal: Principal }) {
     <>
       <form ref={logoutForm} action="/api/auth/logout" method="post" hidden />
       <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>{principal.id}</DropdownMenuTrigger>
+        <DropdownMenuTrigger
+          render={<Button variant="outline" size="sm" className="max-w-72 min-w-0 shrink" />}
+        >
+          <span className="truncate">{principal.email ?? principal.id}</span>
+        </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuLabel>
             <div className="font-normal text-muted-foreground">Signed in as</div>
-            <div className="truncate">{principal.id}</div>
+            {principal.email ? <div className="truncate">{principal.email}</div> : null}
+            <div className="font-mono text-xs font-normal break-all text-muted-foreground">
+              {principal.id}
+            </div>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled>

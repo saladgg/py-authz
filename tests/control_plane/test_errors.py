@@ -4,7 +4,7 @@ import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
-from py_authz.control_plane.errors import authz_error_handler, status_code_for
+from py_authz.control_plane.errors import authz_error_handler, public_message, status_code_for
 from py_authz.core.exceptions import (
     AuthenticationError,
     AuthorizationDenied,
@@ -15,6 +15,7 @@ from py_authz.core.exceptions import (
     ModelValidationError,
     ServiceUnavailable,
     TenantNotFoundError,
+    UpstreamRequestRejected,
 )
 
 
@@ -107,3 +108,24 @@ def test_server_error_logs_a_traceback(client, caplog):
         "control-plane request failed" in r.message and body["incident_id"] in r.message
         for r in caplog.records
     )
+
+
+@pytest.mark.parametrize(
+    ("exc", "message"),
+    [
+        (InvalidAuthzRequest("Unknown relation 'x'"), "Unknown relation 'x'"),
+        (
+            UpstreamRequestRejected(
+                "400 at http://fga:8080/x", status_code=400, service="OpenFGA", detail="no type"
+            ),
+            "OpenFGA rejected the request: no type",
+        ),
+        (
+            ServiceUnavailable("http://fga:8080 refused", service="OpenFGA"),
+            "OpenFGA is unavailable. Try again shortly",
+        ),
+        (RuntimeError("db at 10.0.0.1"), "Internal error; see the control-plane log"),
+    ],
+)
+def test_job_results_do_not_expose_internals(exc, message):
+    assert public_message(exc) == message

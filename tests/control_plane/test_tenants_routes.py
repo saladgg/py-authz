@@ -4,22 +4,29 @@ and the three-way role split — create/list is system-wide
 `tenant#auditor`/`tenant#admin`, and deprovision accepts either that
 tenant's `tenant#admin` or `system#owner`."""
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 from py_authz.api import MultiTenantAuthz
 from py_authz.cache.redis import RedisCache
+from py_authz.clients.keycloak import KeycloakAdminClient
 from py_authz.control_plane.errors import authz_error_handler
+from py_authz.control_plane.rate_limit import InMemoryRateLimiter
 from py_authz.control_plane.rbac_model import SYSTEM_OBJECT_ID, System, Tenant
 from py_authz.control_plane.routes import tenants as tenants_routes
+from py_authz.control_plane.security import generate_secret, hash_secret
 from py_authz.core.exceptions import AuthzError
+from py_authz.core.tenant_manager import ProvisionResult
 from py_authz.core.tenant_resolver import StoreBackedResolver
 from py_authz.core.tenant_store import InMemoryTenantStore
 from py_authz.core.types import Identity
+from tests.fake_keycloak import ISSUER, FakeKeycloak
 from tests.fake_redis import FakeRedis
 
 from .conftest import bearer
+from .test_auth_me_route import FakeServiceAccountRecord, FakeServiceAccountStore
 
 
 class FakeTenantManager:
@@ -27,6 +34,10 @@ class FakeTenantManager:
         self.provisioned: list[str] = []
         self.deprovisioned: list[str] = []
         self._store_ids: dict[str, str] = {}
+
+    async def ensure(self, tenant_id):
+        created = tenant_id not in self._store_ids
+        return ProvisionResult(await self.provision(tenant_id), created=created)
 
     async def provision(self, tenant_id):
         self.provisioned.append(tenant_id)
@@ -60,6 +71,7 @@ def app(rbac_authz, oidc_validator, operator_store, bootstrapper, tenant_store, 
     fastapi_app.state.tenant_store = tenant_store
     fastapi_app.state.tenant_manager = tenant_manager
     fastapi_app.state.model_registry = None
+    fastapi_app.state.keycloak = None
     fastapi_app.state.multi_tenant_authz = MultiTenantAuthz(
         api_url="http://fga.invalid",
         model_id=None,
@@ -237,3 +249,123 @@ async def test_list_reports_no_total_for_a_store_that_cannot_count(app, client, 
     resp = client.get("/api/v1/tenants", headers=bearer())
 
     assert resp.json() == {"items": ["acme"], "total": None}
+
+
+# ----------------------------------------------------------------------
+# CP-20: the creator's role, and what deprovisioning does in Keycloak
+# ----------------------------------------------------------------------
+
+OPERATOR = System(id=SYSTEM_OBJECT_ID)
+OURS = {"py_authz_tenant": ["acme"]}
+
+
+async def _create(client):
+    return client.post("/api/v1/tenants", headers=bearer(), json={"tenant_id": "acme"})
+
+
+@pytest.mark.asyncio
+async def test_whoever_creates_a_tenant_can_open_it(client, rbac_authz, tenant_store):
+    await rbac_authz.grant(Identity(id="user:alice"), "operator", OPERATOR)
+    assert (await _create(client)).status_code == 200
+    await tenant_store.set("acme", "store-for-acme")
+    assert client.get("/api/v1/tenants/acme", headers=bearer()).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_creating_a_tenant_that_exists_grants_nothing(client, rbac_authz, tenant_manager):
+    """Otherwise any operator could make themselves admin of any tenant."""
+    await tenant_manager.provision("acme")
+    await rbac_authz.grant(Identity(id="user:alice"), "operator", OPERATOR)
+    assert (await _create(client)).status_code == 200
+    assert (await rbac_authz.read_tuples(object="tenant:acme"))["tuples"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_nobody_could_open_is_not_kept(
+    client, rbac_authz, tenant_manager, monkeypatch
+):
+    await rbac_authz.grant(Identity(id="user:alice"), "operator", OPERATOR)
+
+    async def unavailable(*args, **kwargs):
+        raise AuthzError("RBAC store down")
+
+    monkeypatch.setattr(rbac_authz, "grant", unavailable)
+    assert (await _create(client)).status_code == 500
+    assert tenant_manager.deprovisioned == ["acme"]
+
+
+@pytest.fixture
+def realm(app):
+    fake = FakeKeycloak()
+    app.state.keycloak = KeycloakAdminClient(ISSUER, "c", "s", http_client=fake.http_client())
+    root = fake.add_group("acme", attributes=OURS)
+    fake.add_group("eng", root, OURS)
+    fake.add_role("acme:editor", OURS)
+    fake.add_role("other-acme:editor", {"py_authz_tenant": ["other-acme"]})
+    fake.add_user("jane")
+    return fake
+
+
+async def _deprovision(client, rbac_authz):
+    await rbac_authz.grant(Identity(id="user:alice"), "admin", Tenant(id="acme"))
+    resp = client.delete("/api/v1/tenants/acme", headers=bearer())
+    assert resp.status_code == 200
+    return resp.json()
+
+
+@pytest.mark.asyncio
+async def test_deprovisioning_removes_its_keycloak_groups_and_roles(client, rbac_authz, realm):
+    body = await _deprovision(client, rbac_authz)
+    assert body["keycloak_removed"] == ["/acme/eng", "/acme", "acme:editor"]
+    assert body["warnings"] == []
+    assert realm.groups == {} and list(realm.roles) == ["other-acme:editor"]
+    assert len(realm.users) == 1
+
+
+@pytest.mark.asyncio
+async def test_deprovisioning_keeps_groups_made_by_hand(client, rbac_authz, realm):
+    root, eng = realm.groups
+    realm.add_group("by-hand", root)
+    realm.add_group("nested", eng)
+    body = await _deprovision(client, rbac_authz)
+    assert body["keycloak_removed"] == ["acme:editor"]
+    assert len(body["warnings"]) == 2 and "/acme/by-hand was kept" in body["warnings"][1]
+    assert len(realm.groups) == 4
+
+
+@pytest.mark.asyncio
+async def test_deprovisioning_leaves_a_foreign_group_alone(client, rbac_authz, realm):
+    for group in realm.groups.values():
+        group["attributes"] = {}
+    body = await _deprovision(client, rbac_authz)
+    assert "/acme was kept" in body["warnings"][0] and len(realm.groups) == 2
+
+
+@pytest.mark.asyncio
+async def test_deprovisioning_a_tenant_keycloak_never_knew(client, rbac_authz, realm):
+    realm.groups.clear()
+    realm.roles.clear()
+    body = await _deprovision(client, rbac_authz)
+    assert (body["keycloak_removed"], body["warnings"]) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_keycloak_failure_is_a_warning_since_the_tenant_is_gone(client, rbac_authz, realm):
+    realm.failures["GET /group-by-path/.*"] = httpx.Response(500)
+    body = await _deprovision(client, rbac_authz)
+    assert body["status"] == "deprovisioned" and "by hand" in body["warnings"][0]
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_needs_the_identity_scope_to_clean_up(
+    app, client, rbac_authz, realm
+):
+    secret = generate_secret("sa_1")
+    app.state.service_account_rate_limiter = InMemoryRateLimiter()
+    app.state.service_account_store = FakeServiceAccountStore()
+    app.state.service_account_store.accounts["sa_1"] = FakeServiceAccountRecord(
+        id="sa_1", name="ci", scopes=["tenants:write"], secret_hash=hash_secret(secret)
+    )
+    await rbac_authz.grant(Identity(id="service_account:sa_1"), "admin", Tenant(id="acme"))
+    body = client.delete("/api/v1/tenants/acme", headers=bearer(secret)).json()
+    assert "identity:write" in body["warnings"][0] and realm.writes == []

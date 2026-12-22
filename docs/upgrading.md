@@ -6,6 +6,27 @@ break or surprise an existing deployment. Newest first.
 
 ## Unreleased
 
+- **Tenant onboarding from a template** (CP-20), at `/api/v1/onboarding`
+  and in the control panel. The `control-plane` extra now needs `pyyaml`.
+  It works for OpenFGA straight away; to create Keycloak users, groups and
+  roles too, set `CONTROL_PLANE_KEYCLOAK_CLIENT_ID` and `_SECRET` (see
+  `docs/control_plane.md` §9).
+- **`POST /tenants` makes the caller `admin` of the tenant it creates.**
+  Nothing is granted if the tenant already exists.
+- **`DELETE /tenants/{tenant_id}` deletes the tenant's Keycloak groups and
+  roles** that onboarding created, if Keycloak is connected. Accounts are
+  kept. The response has new `keycloak_removed` and `warnings` fields.
+- **Failed migrations no longer return the raw exception text**, only a
+  message that is safe to show. The full error is in the API's log.
+- **A login theme for Keycloak** is in `docker/keycloak/themes/py-authz`,
+  and the dev stack uses it. The next `docker compose up` recreates the
+  dev Keycloak and discards its data (see `docs/control_plane.md` §9).
+- **`GET /migrations/{job_id}` returns only migration jobs.** Onboarding
+  jobs are at `/onboarding/jobs/{job_id}`.
+- **`GET /auth/me` returns `email`** (null for service accounts), and
+  `GET /operators` takes `limit` and `offset`.
+- **`OpenFGAClient.read_tuples()` includes `condition`** on conditional
+  tuples. The key is absent on others.
 - **`AuthzEngine.bulk_enforce()` returns results in input order** and,
   against OpenFGA 1.8+, sends cache misses through `/batch-check`
   (DX3-19). Code that matched results back by `result.request` keeps

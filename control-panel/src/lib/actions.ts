@@ -9,9 +9,12 @@ import type {
   DryRunResult,
   MigrationJob,
   ModelSyncResult,
+  OnboardingJob,
+  OnboardingPreview,
   ServiceAccountWithSecret,
   SubjectKind,
   Tenant,
+  TenantDeprovisionResult,
 } from "./types";
 
 export type ActionResult<T> = { success: true; data: T } | { success: false; error: string };
@@ -49,14 +52,17 @@ export async function provisionTenant(tenantId: string): Promise<ActionResult<Te
   return result;
 }
 
-export async function deprovisionTenant(tenantId: string): Promise<ActionResult<{ status: string }>> {
+export async function deprovisionTenant(
+  tenantId: string,
+): Promise<ActionResult<TenantDeprovisionResult> & { warnings?: string[] }> {
   const result = await run(() =>
-    apiAction<{ status: string }>(`/api/v1/tenants/${encodeURIComponent(tenantId)}`, {
+    apiAction<TenantDeprovisionResult>(`/api/v1/tenants/${encodeURIComponent(tenantId)}`, {
       method: "DELETE",
     }),
   );
-  if (result.success) revalidatePath("/tenants");
-  return result;
+  if (!result.success) return result;
+  revalidatePath("/tenants");
+  return { ...result, warnings: result.data.warnings };
 }
 
 // -------------------------------------------------------------------
@@ -111,6 +117,35 @@ export async function startMigration(args: {
   );
   if (result.success) revalidatePath("/migrations");
   return result;
+}
+
+// -------------------------------------------------------------------
+// Tenant onboarding (CP-20)
+// -------------------------------------------------------------------
+
+/** Writes nothing; an action because the template goes in a POST body. */
+export async function previewOnboarding(
+  template: string,
+): Promise<ActionResult<OnboardingPreview>> {
+  return run(() =>
+    apiAction<OnboardingPreview>("/api/v1/onboarding/preview", {
+      method: "POST",
+      body: { template },
+    }),
+  );
+}
+
+export async function applyOnboarding(args: {
+  template: string;
+  planHash: string;
+  reason: string;
+}): Promise<ActionResult<OnboardingJob>> {
+  return run(() =>
+    apiAction<OnboardingJob>("/api/v1/onboarding/apply", {
+      method: "POST",
+      body: { template: args.template, plan_hash: args.planHash, reason: args.reason },
+    }),
+  );
 }
 
 // -------------------------------------------------------------------

@@ -23,6 +23,7 @@ from typing import Any
 
 import asyncpg
 
+from py_authz.control_plane.errors import public_message
 from py_authz.core.exceptions import ConfigurationError
 from py_authz.core.logging import logger
 
@@ -53,6 +54,20 @@ class Job:
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        """The `responses.JobOut` shape every job route returns."""
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "status": self.status,
+            "params": self.params,
+            "result": self.result,
+            "initiated_by": self.initiated_by,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+            "created_at": self.created_at.isoformat(),
+        }
 
 
 def _new_id() -> str:
@@ -286,7 +301,7 @@ class JobRunner:
         except Exception as exc:
             logger.exception(json.dumps({"event": "control_plane_job_failed", "job_id": job_id}))
             status = FAILED
-            result = {"error": str(exc), "error_type": type(exc).__name__}
+            result = {"error": public_message(exc), "error_type": type(exc).__name__}
         finally:
             try:
                 await asyncio.shield(self.store.mark_finished(job_id, status=status, result=result))

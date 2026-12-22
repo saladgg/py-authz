@@ -9,6 +9,7 @@ import { deprovisionTenant, provisionTenant } from "@/lib/actions";
 import { LoadError } from "@/components/app/load-error";
 import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
+import { loadOperatorEmails } from "@/lib/operators";
 import type { ListResponse, ModelVersion, Tenant } from "@/lib/types";
 
 export default async function TenantDetailPage({
@@ -19,9 +20,10 @@ export default async function TenantDetailPage({
   const { tenantId } = await params;
 
   const base = `/api/v1/tenants/${encodeURIComponent(tenantId)}`;
-  const [tenantResult, historyResult] = await Promise.all([
+  const [tenantResult, historyResult, emails] = await Promise.all([
     load(apiFetch<Tenant>(base)),
     load(apiFetch<ListResponse<ModelVersion>>(`${base}/models/history`)),
+    loadOperatorEmails(),
   ]);
   const tenant = tenantResult.ok ? tenantResult.data : null;
 
@@ -41,10 +43,12 @@ export default async function TenantDetailPage({
               triggerElement={<Button variant="destructive" size="sm" />}
               triggerLabel="Deprovision"
               title={`Deprovision ${tenantId}?`}
-              description="This permanently deletes the real OpenFGA store and this tenant's records. This cannot be undone."
+              description="This permanently deletes the real OpenFGA store and this tenant's records, along with the Keycloak groups and roles onboarding created for it. Accounts are kept. This cannot be undone."
               confirmLabel="Deprovision"
               destructive
-              onConfirm={() => deprovisionTenant(tenantId)}
+              // A bound Server Action, not a closure: this is a Server
+              // Component, and React refuses to pass it a plain function.
+              onConfirm={deprovisionTenant.bind(null, tenantId)}
               successMessage="Tenant deprovisioned."
             />
           </>
@@ -88,7 +92,11 @@ export default async function TenantDetailPage({
                   <LoadError title="Couldn't load model history" result={historyResult} />
                 </div>
               )}
-              <TenantModelPanel tenantId={tenantId} history={historyResult.ok ? historyResult.data.items : []} />
+              <TenantModelPanel
+                tenantId={tenantId}
+                history={historyResult.ok ? historyResult.data.items : []}
+                emails={emails}
+              />
             </CardContent>
           </Card>
         </div>

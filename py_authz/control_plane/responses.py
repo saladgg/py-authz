@@ -41,6 +41,8 @@ class MetricsOut(BaseModel):
 
 class PrincipalOut(BaseModel):
     id: str
+    #: From an operator's token, to show instead of `id`. Not an identifier.
+    email: str | None
     kind: Literal["operator", "service_account"]
     #: A service account's scopes; `None` for an operator.
     scopes: list[str] | None
@@ -119,6 +121,10 @@ class TenantDeprovisionOut(BaseModel):
     tenant_id: str
     roles_removed: int
     cache_entries_deleted: int
+    #: Keycloak groups and realm roles deleted with the tenant.
+    keycloak_removed: list[str]
+    #: What may need cleaning up by hand.
+    warnings: list[str]
 
 
 class ModelSyncOut(BaseModel):
@@ -169,6 +175,35 @@ class JobOut(BaseModel):
 
 class JobList(BaseModel):
     items: list[JobOut]
+
+
+class OnboardingIssueOut(BaseModel):
+    severity: Literal["error", "warning"]
+    code: str
+    message: str
+    #: Where in the template (`users[2].email`), and its line.
+    path: str
+    line: int | None
+
+
+class OnboardingActionOut(BaseModel):
+    kind: str
+    target: str
+    status: Literal["create", "exists"]
+    detail: str
+
+
+class OnboardingPreviewOut(BaseModel):
+    """`plan_hash` is null exactly when the template can't be applied."""
+
+    valid: bool
+    tenant_id: str | None
+    tenant_exists: bool
+    plan_hash: str | None
+    issues: list[OnboardingIssueOut]
+    actions: list[OnboardingActionOut]
+    #: Whether this deployment creates Keycloak accounts, groups and roles.
+    keycloak_enabled: bool
 
 
 class MigrationDryRunOut(BaseModel):

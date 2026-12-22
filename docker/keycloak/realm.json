@@ -1,5 +1,7 @@
 {
   "realm": "py-authz",
+  "displayName": "py-authz",
+  "loginTheme": "py-authz",
   "enabled": true,
   "sslRequired": "none",
   "accessTokenLifespan": 3600,
@@ -29,6 +31,17 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "py-authz-provisioner",
+      "description": "Creates users, groups and realm roles during tenant onboarding",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "provisioner-dev-secret",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocol": "openid-connect"
     }
   ],
   "users": [
@@ -46,6 +59,14 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "username": "service-account-py-authz-provisioner",
+      "enabled": true,
+      "serviceAccountClientId": "py-authz-provisioner",
+      "clientRoles": {
+        "realm-management": ["manage-users", "view-users", "query-groups", "manage-realm"]
+      }
     }
   ]
 }

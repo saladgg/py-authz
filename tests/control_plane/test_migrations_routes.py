@@ -267,7 +267,7 @@ async def test_real_migration_job_reports_failure(client, rbac_authz, migration_
     # REL3-3: every tenant failed, so the job failed — it used to say
     # `succeeded` because migrate_all() itself doesn't raise.
     assert body["status"] == "failed"
-    assert body["result"]["failed"] == {"acme": "boom"}
+    assert body["result"]["failed"] == {"acme": "Internal error; see the control-plane log"}
 
 
 @pytest.mark.asyncio
@@ -346,3 +346,12 @@ async def test_a_migration_where_every_tenant_failed_is_not_reported_succeeded(
     ).json()["id"]
     await _wait_for_job(job_store, job_id)
     assert job_store.jobs[job_id].status == PARTIAL
+
+
+@pytest.mark.asyncio
+async def test_other_job_kinds_are_not_served(client, rbac_authz, job_store):
+    """An onboarding job has its own route, role and scope (CP-20)."""
+    await rbac_authz.grant(Identity(id="user:alice"), "auditor", System(id=SYSTEM_OBJECT_ID))
+    job = await job_store.create(kind="onboard", params={}, initiated_by="user:x")
+
+    assert client.get(f"/api/v1/migrations/{job.id}", headers=bearer()).status_code == 404

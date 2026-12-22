@@ -849,7 +849,9 @@ class OpenFGAClient:
 
         Returns:
             dict: `{"tuples": [{"user", "relation", "object",
-            "timestamp"}, ...], "continuation_token": str | None}` — an
+            "timestamp"}, ...], "continuation_token": str | None}`. A
+            conditional tuple also has `condition` (its `name` and
+            `context`). An
             empty/`None` `continuation_token` means there are no more
             pages.
         """
@@ -876,6 +878,7 @@ class OpenFGAClient:
                 "relation": t["key"]["relation"],
                 "object": t["key"]["object"],
                 "timestamp": t.get("timestamp"),
+                **({"condition": t["key"]["condition"]} if t["key"].get("condition") else {}),
             }
             for t in res.get("tuples", [])
         ]

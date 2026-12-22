@@ -42,6 +42,9 @@ class Scope(StrEnum):
     SERVICE_ACCOUNTS_WRITE = "service_accounts:write"
     OPERATORS_READ = "operators:read"
     OPERATORS_WRITE = "operators:write"
+    #: Create or link Keycloak users, groups and roles while onboarding a
+    #: tenant (CP-20).
+    IDENTITY_WRITE = "identity:write"
 
 
 #: Sentinel for the one route any authenticated principal may call

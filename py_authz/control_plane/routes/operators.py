@@ -15,7 +15,7 @@ unchanged — same principle as every other route in this package.
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from py_authz.control_plane.auth import CurrentPrincipal, authenticated
@@ -30,11 +30,16 @@ from py_authz.control_plane.rbac_model import (
     SYSTEM_OBJECT_ID,
     System,
     Tenant,
-    role_rank,
     service_account_principal,
 )
 from py_authz.control_plane.responses import OperatorList, RoleChangeOut, RoleGrantList
-from py_authz.control_plane.role_grants import effective_role, is_system_owner
+from py_authz.control_plane.role_grants import (
+    can_manage_tenant_role,
+    effective_role,
+    is_system_owner,
+    object_role_grants,
+)
+from py_authz.control_plane.schemas import MAX_PAGE_SIZE
 from py_authz.control_plane.scopes import Scope
 from py_authz.core.exceptions import AuthorizationDenied, InvalidAuthzRequest
 from py_authz.core.types import Identity, Resource
@@ -107,17 +112,18 @@ async def _require_role_management(
     if assignment.role not in ROLE_CHAIN:
         raise InvalidAuthzRequest(f"Unknown role {assignment.role!r} — must be one of {ROLE_CHAIN}")
 
-    if await is_system_owner(rbac_authz, principal.identity):
-        return
     if assignment.scope == "system":
-        _resource_for(assignment)  # validates scope
+        if await is_system_owner(rbac_authz, principal.identity):
+            return
         raise AuthorizationDenied(f"{principal.identity.id!r} does not hold system#owner")
 
-    tenant_resource = _resource_for(assignment)
+    tenant_resource = _resource_for(assignment)  # validates scope and tenant_id
+    if await can_manage_tenant_role(
+        rbac_authz, principal.identity, tenant_resource, assignment.role
+    ):
+        return
     held = await effective_role(rbac_authz, principal.identity, tenant_resource)
-    if held is not None and role_rank(held) <= role_rank("admin"):
-        if held == "owner" or role_rank(assignment.role) > role_rank(held):
-            return
+    if held == "admin":
         raise AuthorizationDenied(
             f"{principal.identity.id!r} holds tenant:{assignment.tenant_id}#{held} and may only "
             f"manage roles below it — {assignment.role!r} requires tenant#owner or system#owner"
@@ -130,6 +136,8 @@ async def _require_role_management(
 
 @router.get("", response_model=OperatorList)
 async def list_operators(
+    limit: int = Query(100, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(0, ge=0),
     principal: CurrentPrincipal = Depends(_read),
     operator_store: OperatorStore = Depends(get_operator_store),
     rbac_authz=Depends(get_rbac_authz),
@@ -138,7 +146,7 @@ async def list_operators(
     record_login()`) — the pool a role can be assigned to. Doesn't itself
     say what role each one holds; see `GET /operators/roles` for that."""
     await _require_system_auditor(principal, rbac_authz)
-    operators = await operator_store.list()
+    operators = await operator_store.list(limit=limit, offset=offset)
     return {
         "items": [
             {
@@ -180,14 +188,10 @@ async def list_roles(
                 "nor system#owner"
             )
 
-    result = await rbac_authz.read_tuples(object=resource.to_fga_object())
-    return {
-        "items": [
-            {"subject": t["user"], "role": t["relation"]}
-            for t in result["tuples"]
-            if t["relation"] in ROLE_CHAIN
-        ]
-    }
+    # Every page: this used to return only OpenFGA's first page of tuples,
+    # silently hiding operators past it.
+    grants = await object_role_grants(rbac_authz, resource)
+    return {"items": [{"subject": subject, "role": role} for subject, role in grants]}
 
 
 @router.post("/roles", response_model=RoleChangeOut)

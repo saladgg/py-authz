@@ -224,7 +224,7 @@ control-plane-ready: ## Probe a running control-plane API: /livez, then /readyz 
 # control-plane API above. Requires pnpm; see control-panel/README.md.
 # ----------------------------------------------------------
 
-.PHONY: panel-install panel-dev panel-build panel-lint panel-typecheck panel-test panel-audit panel-check panel-types-check
+.PHONY: panel-install panel-dev panel-build panel-lint panel-typecheck panel-test panel-audit panel-check panel-types-check panel-e2e
 
 panel-install: ## Install the control-panel frontend's dependencies (exactly as locked)
 	cd control-panel && pnpm install --frozen-lockfile
@@ -243,6 +243,10 @@ panel-typecheck: ## Type-check the control-panel frontend (tsc --noEmit)
 
 panel-test: ## Run the control-panel unit tests (vitest)
 	cd control-panel && pnpm test
+
+panel-e2e: ## Run the Playwright tests against the real stack (needs `make services-up`; ARGS go to Playwright)
+	cd control-panel && pnpm exec playwright install chromium
+	uv run python control-panel/e2e/run.py $(ARGS)
 
 panel-types-check: ## Fail if src/lib/api-schema.ts is stale against openapi.json
 	cd control-panel && pnpm gen:types && git diff --exit-code -- src/lib/api-schema.ts

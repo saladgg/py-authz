@@ -9,6 +9,7 @@ import re
 import subprocess  # noqa: S404 — runs this repo's own example scripts
 import sys
 
+import httpx
 import pytest
 
 from .conftest import FGA_API_URL, requires_openfga
@@ -45,7 +46,8 @@ def seeded_env():
         match = re.search(rf"export {var}=(\S+)", out)
         assert match, f"seed.py printed no {var}:\n{out}"
         env[var] = match.group(1)
-    return env
+    yield env
+    httpx.delete(f"{FGA_API_URL}/stores/{env['FGA_STORE_ID']}").raise_for_status()
 
 
 @requires_openfga

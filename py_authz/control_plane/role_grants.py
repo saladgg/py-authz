@@ -84,13 +84,22 @@ async def dominates(rbac_authz, identity: Identity, grants: list[RoleGrant]) -> 
     return True
 
 
-async def delete_object_role_grants(
-    rbac_authz, resource: Resource, *, reason: str, actor: Identity
-) -> int:
-    """Delete every role tuple on `resource` (e.g. `tenant:<id>`), for
-    every subject. Used on tenant deprovision (SEC3-7) so a later tenant
-    re-created under the same human-chosen id doesn't silently inherit
-    the previous tenant's operators."""
+async def can_manage_tenant_role(
+    rbac_authz, identity: Identity, tenant: Resource, role: str
+) -> bool:
+    """Whether `identity` may grant or revoke `role` on `tenant` (SEC3-4):
+    `system#owner` and `tenant#owner` manage every role, a `tenant#admin`
+    only the roles strictly below its own."""
+    if await is_system_owner(rbac_authz, identity):
+        return True
+    held = await effective_role(rbac_authz, identity, tenant)
+    if held is None or role_rank(held) > role_rank("admin"):
+        return False
+    return held == "owner" or role_rank(role) > role_rank(held)
+
+
+async def object_role_grants(rbac_authz, resource: Resource) -> list[tuple[str, str]]:
+    """Every `(subject, role)` tuple written on `resource`, across all pages."""
     obj = resource.to_fga_object()
     grants: list[tuple[str, str]] = []
     token: str | None = None
@@ -101,8 +110,17 @@ async def delete_object_role_grants(
         )
         token = page.get("continuation_token")
         if not token:
-            break
+            return grants
 
+
+async def delete_object_role_grants(
+    rbac_authz, resource: Resource, *, reason: str, actor: Identity
+) -> int:
+    """Delete every role tuple on `resource` (e.g. `tenant:<id>`), for
+    every subject. Used on tenant deprovision (SEC3-7) so a later tenant
+    re-created under the same human-chosen id doesn't silently inherit
+    the previous tenant's operators."""
+    grants = await object_role_grants(rbac_authz, resource)
     for user, role in grants:
         await rbac_authz.revoke(Identity(id=user), role, resource, reason=reason, actor=actor)
     return len(grants)

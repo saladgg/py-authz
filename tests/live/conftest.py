@@ -30,11 +30,16 @@ its required env var isn't set, so plain `pytest`/`make test` stays fast
 and fully offline by default.
 """
 
+import asyncio
+import contextlib
 import os
+import uuid
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
 from py_authz.clients.openfga import OpenFGAClient
+from py_authz.core.exceptions import InvalidAuthzRequest
 
 FGA_API_URL = os.environ.get("FGA_API_URL")
 KEYCLOAK_ISSUER = os.environ.get("KEYCLOAK_ISSUER")
@@ -84,31 +89,63 @@ def fga_api_url() -> str:
 async def live_client(fga_api_url):
     """
     A real `OpenFGAClient`, pointed at a fresh store created just for this
-    test. One store per test keeps tests independent without needing any
-    cleanup API (OpenFGA has none for deleting stores in most deployments).
+    test, and deleted after it.
     """
     client = OpenFGAClient(api_url=fga_api_url, store_id=None, model_id=None)
     try:
         client.store_id = await client.create_store(name="py-authz-live-test")
         yield client
+        await client.delete_store(client.store_id)
     finally:
         await client.aclose()
 
 
-@pytest.fixture
-def postgres_dsn() -> str:
+@pytest.fixture(scope="session")
+def postgres_dsn():
+    """
+    A database created for this run and dropped after it. `postgres_schema`
+    truncates every table, and `POSTGRES_DSN` is normally the developer's
+    own control-plane database.
+    """
+    import asyncpg
+
     assert POSTGRES_DSN is not None  # guaranteed by `requires_postgres`
-    return POSTGRES_DSN
+    name = f"py_authz_live_{uuid.uuid4().hex[:12]}"
+
+    async def execute(statement: str) -> None:
+        conn = await asyncpg.connect(POSTGRES_DSN)
+        try:
+            await conn.execute(statement)
+        finally:
+            await conn.close()
+
+    asyncio.run(execute(f'CREATE DATABASE "{name}"'))
+    try:
+        yield urlunsplit(urlsplit(POSTGRES_DSN)._replace(path=f"/{name}"))
+    finally:
+        asyncio.run(execute(f'DROP DATABASE "{name}" WITH (FORCE)'))
+
+
+async def _delete_tenant_stores(conn) -> None:
+    """Stores of tenants a test created through the API and left behind."""
+    if not FGA_API_URL:
+        return
+    client = OpenFGAClient.for_tenant(api_url=FGA_API_URL)
+    try:
+        for row in await conn.fetch("SELECT store_id FROM tenants"):
+            # Storage tests record made-up ids, which OpenFGA rejects.
+            with contextlib.suppress(InvalidAuthzRequest):
+                await client.delete_store(row["store_id"])
+    finally:
+        await client.aclose()
 
 
 @pytest.fixture
 async def postgres_schema(postgres_dsn):
     """
     Applies the bundled schema (`py_authz.storage.schema.apply_schema`)
-    against the live database once, then truncates every table it owns
-    after the test so tests stay independent without needing a
-    throwaway database per test (Postgres, unlike OpenFGA, has no cheap
-    per-test "create store" equivalent here).
+    against this run's database, then truncates every table it owns after
+    the test so tests stay independent.
     """
     import asyncpg
 
@@ -120,6 +157,7 @@ async def postgres_schema(postgres_dsn):
     finally:
         conn = await asyncpg.connect(postgres_dsn)
         try:
+            await _delete_tenant_stores(conn)
             await conn.execute(
                 "TRUNCATE tenants, tenant_models, audit_logs, operators, "
                 "service_accounts, model_versions, control_plane_jobs"

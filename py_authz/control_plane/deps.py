@@ -73,6 +73,19 @@ def get_job_runner(request: Request):
     return request.app.state.job_runner
 
 
+def get_keycloak(request: Request):
+    """`None` if this deployment doesn't provision Keycloak (CP-20)."""
+    return request.app.state.keycloak
+
+
+def get_onboarding_planner(request: Request):
+    return request.app.state.onboarding_planner
+
+
+def get_onboarding_provisioner(request: Request):
+    return request.app.state.onboarding_provisioner
+
+
 def get_audit_query(request: Request):
     return request.app.state.audit_query
 

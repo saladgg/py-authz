@@ -4,6 +4,7 @@ import {
   Activity,
   ClipboardList,
   Database,
+  FileUp,
   Gauge,
   KeyRound,
   LayoutDashboard,
@@ -32,6 +33,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/tenants", label: "Tenants", icon: Database },
+  { href: "/onboarding", label: "Onboarding", icon: FileUp, requiredSystemRole: "operator" },
   { href: "/models", label: "Authorization Models", icon: ShieldCheck },
   { href: "/migrations", label: "Migrations", icon: Activity, requiredSystemRole: "auditor" },
   { href: "/service-accounts", label: "Service Accounts", icon: KeyRound, requiredSystemRole: "auditor" },

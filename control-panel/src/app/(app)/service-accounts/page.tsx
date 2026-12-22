@@ -2,15 +2,18 @@ import { Badge } from "@/components/ui/badge";
 import { CreateServiceAccountDialog } from "@/components/app/create-service-account-dialog";
 import { DataTable } from "@/components/app/data-table";
 import { PageHeader } from "@/components/app/page-header";
+import { PrincipalName } from "@/components/app/principal-name";
 import { ServiceAccountRowActions } from "@/components/app/service-account-row-actions";
 import { RevokedBadge } from "@/components/app/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { ApiError, apiFetch } from "@/lib/api";
+import { loadOperatorEmails } from "@/lib/operators";
 import type { ListResponse, ServiceAccount } from "@/lib/types";
 
 export default async function ServiceAccountsPage() {
   let accounts: ServiceAccount[] = [];
   let accessError: string | null = null;
+  const loadingEmails = loadOperatorEmails();
 
   try {
     const result = await apiFetch<ListResponse<ServiceAccount>>("/api/v1/service-accounts");
@@ -21,6 +24,8 @@ export default async function ServiceAccountsPage() {
         ? "You need system#auditor (or higher) to view service accounts."
         : "Failed to load service accounts.";
   }
+
+  const emails = await loadingEmails;
 
   return (
     <div>
@@ -60,7 +65,7 @@ export default async function ServiceAccountsPage() {
               header: "Last used",
               cell: (a: ServiceAccount) => (a.last_used_at ? new Date(a.last_used_at).toLocaleString() : "never"),
             },
-            { header: "Created by", cell: (a: ServiceAccount) => a.created_by ?? "—" },
+            { header: "Created by", cell: (a: ServiceAccount) => <PrincipalName id={a.created_by} emails={emails} /> },
             {
               header: "",
               className: "text-right",

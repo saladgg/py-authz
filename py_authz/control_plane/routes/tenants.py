@@ -1,10 +1,13 @@
 """
 Tenant CRUD (CP-4). Creating/listing tenants is a system-wide action
-(`system#operator`+); viewing one tenant is that tenant's own
-`tenant#auditor`+; deprovisioning accepts either that tenant's
-`tenant#admin` or `system#owner` (see
+(`system#operator`+), and whoever creates one becomes its admin; viewing
+one tenant is that tenant's own `tenant#auditor`+; deprovisioning accepts
+either that tenant's `tenant#admin` or `system#owner` (see
 `auth.require_tenant_admin_or_system_owner`'s docstring).
 """
+
+import json
+import logging
 
 from fastapi import APIRouter, Depends, Query
 
@@ -15,6 +18,7 @@ from py_authz.control_plane.auth import (
     require_tenant_role,
 )
 from py_authz.control_plane.deps import (
+    get_keycloak,
     get_model_registry,
     get_multi_tenant_authz,
     get_rbac_authz,
@@ -27,8 +31,10 @@ from py_authz.control_plane.responses import TenantDeprovisionOut, TenantList, T
 from py_authz.control_plane.role_grants import delete_object_role_grants
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, TenantCreateRequest
 from py_authz.control_plane.scopes import Scope
-from py_authz.core.exceptions import TenantNotFoundError
+from py_authz.core.exceptions import AuthzError, TenantNotFoundError
 from py_authz.core.types import Resource
+
+logger = logging.getLogger("py_authz.control_plane.tenants")
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
 
@@ -39,21 +45,41 @@ _require_tenant_admin = require_tenant_role("admin", scope=Scope.TENANTS_WRITE)
 _require_deprovision = require_tenant_admin_or_system_owner(scope=Scope.TENANTS_WRITE)
 
 
-@router.post("", response_model=TenantOut, dependencies=[Depends(_require_operator)])
+@router.post("", response_model=TenantOut)
 async def create_tenant(
     body: TenantCreateRequest,
+    principal: CurrentPrincipal = Depends(_require_operator),
     tenant_manager=Depends(get_tenant_manager),
     multi_tenant_authz=Depends(get_multi_tenant_authz),
+    rbac_authz=Depends(get_rbac_authz),
 ) -> dict:
     """Provisions immediately (creates the real OpenFGA store + syncs
     the current model) rather than deferring to the async job system
     (CP-7) — provisioning a single tenant is fast (one store creation,
-    one model sync), unlike an all-tenants migration."""
-    store_id = await tenant_manager.provision(body.tenant_id)
+    one model sync), unlike an all-tenants migration.
+
+    The caller becomes `tenant#admin` of a tenant this call creates:
+    system roles don't reach into tenants, so otherwise nobody could open
+    it. For a tenant that already exists nothing is granted, or any
+    operator could make themselves its admin."""
+    result = await tenant_manager.ensure(body.tenant_id)
     # Drop any instance cached against a previous store for this id
     # (REL3-4) — e.g. a tenant deprovisioned and recreated.
     await multi_tenant_authz.evict(body.tenant_id)
-    return {"tenant_id": body.tenant_id, "store_id": store_id}
+    if result.created:
+        try:
+            await rbac_authz.grant(
+                principal.identity,
+                "admin",
+                Resource(type=Tenant.type, id=body.tenant_id),
+                reason=f"created tenant {body.tenant_id}",
+                actor=principal.identity,
+            )
+        except Exception:
+            # A retry would find the tenant existing and grant nothing.
+            await tenant_manager.deprovision(body.tenant_id)
+            raise
+    return {"tenant_id": body.tenant_id, "store_id": result.store_id}
 
 
 @router.get("", response_model=TenantList, dependencies=[Depends(_require_auditor_system)])
@@ -106,6 +132,7 @@ async def deprovision_tenant(
     multi_tenant_authz=Depends(get_multi_tenant_authz),
     rbac_authz=Depends(get_rbac_authz),
     redis_cache=Depends(get_redis_cache),
+    keycloak=Depends(get_keycloak),
 ) -> dict:
     """Deletes the real OpenFGA store and this tenant's `tenants`/
     `tenant_models` rows (see `TenantManager.deprovision()`, CP-4).
@@ -120,7 +147,9 @@ async def deprovision_tenant(
       the same id used to inherit the old tenant's admins;
     - this process's cached `Authz` for it (REL3-4), bound to the store
       that was just deleted;
-    - its cached decisions (namespaced by the old store id).
+    - its cached decisions (namespaced by the old store id);
+    - the Keycloak groups and roles onboarding created for it (CP-20).
+      Accounts stay: they may be used elsewhere.
     """
     store_id = await tenant_store.get(tenant_id)
     await tenant_manager.deprovision(tenant_id, model_registry=model_registry)
@@ -136,9 +165,29 @@ async def deprovision_tenant(
     if store_id and redis_cache is not None:
         cache_deleted = await redis_cache.delete_by_prefix(f"{store_id}:")
 
+    removed, warnings = await _clean_up_keycloak(keycloak, tenant_id, principal)
     return {
         "status": "deprovisioned",
         "tenant_id": tenant_id,
         "roles_removed": roles_removed,
         "cache_entries_deleted": cache_deleted,
+        "keycloak_removed": removed,
+        "warnings": warnings,
     }
+
+
+async def _clean_up_keycloak(
+    keycloak, tenant_id: str, principal: CurrentPrincipal
+) -> tuple[list[str], list[str]]:
+    """The tenant is already gone, so a problem here is a warning."""
+    if keycloak is None:
+        return [], []
+    if principal.kind == "service_account" and Scope.IDENTITY_WRITE not in principal.scopes:
+        return [], [f"Keycloak groups and roles were kept: that needs {Scope.IDENTITY_WRITE}"]
+    try:
+        removed, kept = await keycloak.delete_tenant(tenant_id)
+    except AuthzError:
+        logger.exception(json.dumps({"event": "keycloak_cleanup_failed", "tenant": tenant_id}))
+        return [], ["Keycloak clean-up failed. Remove the tenant's groups and roles there by hand"]
+    logger.info(json.dumps({"event": "keycloak_cleanup", "tenant": tenant_id, "removed": removed}))
+    return removed, [f"Keycloak group {path} was kept: it isn't only onboarding's" for path in kept]

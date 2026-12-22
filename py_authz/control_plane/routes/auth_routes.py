@@ -30,16 +30,18 @@ async def get_me(
     tenant) — check a specific tenant via that tenant's own routes, which
     already 403 cleanly if the caller lacks access.
     """
-    role = None
+    role = email = None
     if principal.kind == "operator":
         # The panel calls this on every page load — the "login" moment
         # that adds an operator to the roster role grants pick from.
         claims = principal.claims or {}
         await operator_store.record_login(subject=claims.get("sub"), email=claims.get("email"))
+        email = claims.get("email")
         role = await effective_system_role(rbac_authz, principal.identity)
 
     return {
         "id": principal.identity.id,
+        "email": email,
         "kind": principal.kind,
         "scopes": list(principal.scopes) if principal.kind == "service_account" else None,
         "system_role": role,

@@ -58,6 +58,20 @@ class MigrationRequest(BaseModel):
     tenant_ids: list[str] | None = None
 
 
+class OnboardingPreviewRequest(BaseModel):
+    """`template` is the file's text, YAML or JSON (CP-20). Its size is
+    checked by the parser, which reports it like any other problem."""
+
+    template: str
+
+
+class OnboardingApplyRequest(OnboardingPreviewRequest):
+    #: From the preview: apply runs only if the plan is still that one.
+    plan_hash: str
+    #: Recorded with every relationship and role written.
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class CacheInvalidateRequest(BaseModel):
     """Exactly one of `key`/`tenant_id`/`user_id` (`user_id` may be
     combined with `tenant_id` to scope it to one tenant's cached

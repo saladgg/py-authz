@@ -23,6 +23,7 @@ from py_authz.audit.batching import BatchingAuditLogger
 from py_authz.audit.postgres import PostgresAuditLogger, PostgresAuditQuery
 from py_authz.cache.memory import InMemoryCache
 from py_authz.cache.redis import RedisCache
+from py_authz.clients.keycloak import KeycloakAdminClient
 from py_authz.clients.openfga import OpenFGAClient, OpenFGAConnection
 from py_authz.control_plane import rbac_model
 from py_authz.control_plane.bootstrap import BreakGlassBootstrapper
@@ -30,6 +31,8 @@ from py_authz.control_plane.errors import authz_error_handler
 from py_authz.control_plane.jobs import JobRunner, JobStore
 from py_authz.control_plane.logging_middleware import install_request_logging
 from py_authz.control_plane.model_versions import ModelVersionStore
+from py_authz.control_plane.onboarding.planner import OnboardingPlanner
+from py_authz.control_plane.onboarding.provisioner import OnboardingProvisioner
 from py_authz.control_plane.operators import OperatorStore
 from py_authz.control_plane.rate_limit import InMemoryRateLimiter, RateLimitPolicy, RedisRateLimiter
 from py_authz.control_plane.routes import audit as audit_routes
@@ -38,6 +41,7 @@ from py_authz.control_plane.routes import cache as cache_routes
 from py_authz.control_plane.routes import health as health_routes
 from py_authz.control_plane.routes import migrations as migrations_routes
 from py_authz.control_plane.routes import models as models_routes
+from py_authz.control_plane.routes import onboarding as onboarding_routes
 from py_authz.control_plane.routes import operators as operators_routes
 from py_authz.control_plane.routes import service_accounts as service_accounts_routes
 from py_authz.control_plane.routes import tenants as tenants_routes
@@ -161,10 +165,6 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
     if interrupted:
         logger.warning("marked %d interrupted control-plane job(s) as failed", interrupted)
     app.state.job_runner = JobRunner(app.state.job_store)
-    # Unwound before the stores/audit logger registered above it, so
-    # in-flight jobs finish (or are cancelled and recorded) while their
-    # stores are still open.
-    stack.push_async_callback(app.state.job_runner.aclose)
 
     # One Redis client shared by the provisioning lock and the
     # service-account rate limiter (below), with bounded socket timeouts
@@ -291,6 +291,57 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         allowed_azp=settings.oidc_allowed_azp,
     )
 
+    _wire_onboarding(app, settings, stack, lock_manager)
+
+    # Registered last, so unwound first: in-flight jobs finish (or are
+    # cancelled, rolled back and recorded) while every connection above is
+    # still open. It used to be registered before the OpenFGA and Redis
+    # ones, which were then already closed under a draining job.
+    stack.push_async_callback(app.state.job_runner.aclose)
+
+
+def _wire_onboarding(
+    app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitStack, lock_manager
+) -> None:
+    """Tenant onboarding from a template (CP-20). Keycloak is optional:
+    without a provisioning client, onboarding covers OpenFGA only."""
+    keycloak = None
+    if settings.keycloak_client_id and settings.keycloak_client_secret:
+        keycloak = KeycloakAdminClient(
+            settings.effective_keycloak_issuer,
+            settings.keycloak_client_id,
+            settings.keycloak_client_secret,
+        )
+        stack.push_async_callback(keycloak.aclose)
+    elif settings.keycloak_client_id or settings.keycloak_client_secret:
+        raise ConfigurationError(
+            "Set both CONTROL_PLANE_KEYCLOAK_CLIENT_ID and CONTROL_PLANE_KEYCLOAK_CLIENT_SECRET, "
+            "or neither"
+        )
+
+    app.state.keycloak = keycloak
+    app.state.onboarding_planner = OnboardingPlanner(
+        tenant_store=app.state.tenant_store,
+        tenant_manager=app.state.tenant_manager,
+        model_lifecycle=app.state.model_lifecycle,
+        connection=app.state.fga_connection,
+        rbac_authz=app.state.rbac_authz,
+        keycloak=keycloak,
+        operators_share_realm=(
+            settings.effective_keycloak_issuer.rstrip("/") == settings.oidc_issuer.rstrip("/")
+        ),
+    )
+    app.state.onboarding_provisioner = OnboardingProvisioner(
+        planner=app.state.onboarding_planner,
+        tenant_manager=app.state.tenant_manager,
+        model_registry=app.state.model_registry,
+        multi_tenant_authz=app.state.multi_tenant_authz,
+        rbac_authz=app.state.rbac_authz,
+        connection=app.state.fga_connection,
+        lock_manager=lock_manager,
+        send_invites=settings.keycloak_send_invites,
+    )
+
 
 def _rbac_connection(
     settings: ControlPlaneSettings, fga_connection: OpenFGAConnection
@@ -366,6 +417,7 @@ API_ROUTERS = (
     service_accounts_routes.router,
     operators_routes.router,
     tenants_routes.router,
+    onboarding_routes.router,
     models_routes.router,
     migrations_routes.router,
     audit_routes.router,

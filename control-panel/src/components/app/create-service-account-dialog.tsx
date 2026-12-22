@@ -42,6 +42,7 @@ const COMMON_SCOPES = [
   "service_accounts:write",
   "operators:read",
   "operators:write",
+  "identity:write",
 ];
 
 export function CreateServiceAccountDialog() {

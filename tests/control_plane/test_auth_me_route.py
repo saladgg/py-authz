@@ -67,7 +67,13 @@ def test_operator_with_no_system_role_reports_none(client):
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body == {"id": "user:alice", "kind": "operator", "scopes": None, "system_role": None}
+    assert body == {
+        "id": "user:alice",
+        "email": "alice@example.com",
+        "kind": "operator",
+        "scopes": None,
+        "system_role": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -107,6 +113,7 @@ def test_service_account_reports_scopes_and_no_system_role(app, client):
     assert resp.status_code == 200
     assert resp.json() == {
         "id": "service_account:sa_1",
+        "email": None,
         "kind": "service_account",
         "scopes": ["models:write"],
         "system_role": None,
