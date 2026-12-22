@@ -5,6 +5,25 @@ Breaking changes and upgrade steps for each release are collected in
 
 <!-- version list -->
 
+## v2.4.0 (2026-12-22)
+
+### Bug Fixes
+
+- **deps**: Bump django to 6.1.4 for seven security advisories
+  ([#33](https://github.com/saladgg/py-authz/pull/33),
+  [`5e7d2ed`](https://github.com/saladgg/py-authz/commit/5e7d2eda6e8d3c7aa957325229d49813f37975ef))
+
+### Features
+
+- **control-plane**: Onboard tenants from a template (CP-20)
+  ([#33](https://github.com/saladgg/py-authz/pull/33),
+  [`5e7d2ed`](https://github.com/saladgg/py-authz/commit/5e7d2eda6e8d3c7aa957325229d49813f37975ef))
+
+- **keycloak**: Style the sign-in pages like the control panel
+  ([#33](https://github.com/saladgg/py-authz/pull/33),
+  [`5e7d2ed`](https://github.com/saladgg/py-authz/commit/5e7d2eda6e8d3c7aa957325229d49813f37975ef))
+
+
 ## v2.3.0 (2026-12-02)
 
 ### Chores
