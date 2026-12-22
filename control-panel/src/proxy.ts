@@ -10,6 +10,7 @@ const PROTECTED_PREFIXES = [
   "/tenants",
   "/models",
   "/migrations",
+  "/onboarding",
   "/service-accounts",
   "/operators",
   "/audit",

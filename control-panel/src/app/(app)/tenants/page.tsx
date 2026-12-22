@@ -31,7 +31,14 @@ export default async function TenantsPage({
             ? `${result.data.total} tenant${result.data.total === 1 ? "" : "s"} in this deployment.`
             : "Every tenant this deployment knows about."
         }
-        actions={<CreateTenantDialog />}
+        actions={
+          <>
+            <Button variant="outline" render={<Link href="/onboarding" />}>
+              Onboard from template
+            </Button>
+            <CreateTenantDialog />
+          </>
+        }
       />
 
       {result.ok ? (

@@ -219,6 +219,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply
+         * @description Start the previewed onboarding as a background job. If any step
+         *     fails, everything this job created is undone.
+         */
+        post: operations["apply_api_v1_onboarding_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onboarding/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Onboarding Jobs */
+        get: operations["list_onboarding_jobs_api_v1_onboarding_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onboarding/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Onboarding Job */
+        get: operations["get_onboarding_job_api_v1_onboarding_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onboarding/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview
+         * @description Validate a template and list what applying it would do. Writes
+         *     nothing. An invalid template is a normal (200) answer with `issues`.
+         */
+        post: operations["preview_api_v1_onboarding_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onboarding/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Template
+         * @description A starter template using this deployment's own model. The YAML one
+         *     documents every section.
+         */
+        get: operations["download_template_api_v1_onboarding_template_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operators": {
         parameters: {
             query?: never;
@@ -333,6 +430,11 @@ export interface paths {
          *     the current model) rather than deferring to the async job system
          *     (CP-7) — provisioning a single tenant is fast (one store creation,
          *     one model sync), unlike an all-tenants migration.
+         *
+         *     The caller becomes `tenant#admin` of a tenant this call creates:
+         *     system roles don't reach into tenants, so otherwise nobody could open
+         *     it. For a tenant that already exists nothing is granted, or any
+         *     operator could make themselves its admin.
          */
         post: operations["create_tenant_api_v1_tenants_post"];
         delete?: never;
@@ -367,7 +469,9 @@ export interface paths {
          *       the same id used to inherit the old tenant's admins;
          *     - this process's cached `Authz` for it (REL3-4), bound to the store
          *       that was just deleted;
-         *     - its cached decisions (namespaced by the old store id).
+         *     - its cached decisions (namespaced by the old store id);
+         *     - the Keycloak groups and roles onboarding created for it (CP-20).
+         *       Accounts stay: they may be used elsewhere.
          */
         delete: operations["deprovision_tenant_api_v1_tenants__tenant_id__delete"];
         options?: never;
@@ -805,6 +909,74 @@ export interface components {
             /** Tenant Id */
             tenant_id: string | null;
         };
+        /** OnboardingActionOut */
+        OnboardingActionOut: {
+            /** Detail */
+            detail: string;
+            /** Kind */
+            kind: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "create" | "exists";
+            /** Target */
+            target: string;
+        };
+        /** OnboardingApplyRequest */
+        OnboardingApplyRequest: {
+            /** Plan Hash */
+            plan_hash: string;
+            /** Reason */
+            reason: string;
+            /** Template */
+            template: string;
+        };
+        /** OnboardingIssueOut */
+        OnboardingIssueOut: {
+            /** Code */
+            code: string;
+            /** Line */
+            line: number | null;
+            /** Message */
+            message: string;
+            /** Path */
+            path: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "error" | "warning";
+        };
+        /**
+         * OnboardingPreviewOut
+         * @description `plan_hash` is null exactly when the template can't be applied.
+         */
+        OnboardingPreviewOut: {
+            /** Actions */
+            actions: components["schemas"]["OnboardingActionOut"][];
+            /** Issues */
+            issues: components["schemas"]["OnboardingIssueOut"][];
+            /** Keycloak Enabled */
+            keycloak_enabled: boolean;
+            /** Plan Hash */
+            plan_hash: string | null;
+            /** Tenant Exists */
+            tenant_exists: boolean;
+            /** Tenant Id */
+            tenant_id: string | null;
+            /** Valid */
+            valid: boolean;
+        };
+        /**
+         * OnboardingPreviewRequest
+         * @description `template` is the file's text, YAML or JSON (CP-20). Its size is
+         *     checked by the parser, which reports it like any other problem.
+         */
+        OnboardingPreviewRequest: {
+            /** Template */
+            template: string;
+        };
         /** OperatorList */
         OperatorList: {
             /** Items */
@@ -823,6 +995,8 @@ export interface components {
         };
         /** PrincipalOut */
         PrincipalOut: {
+            /** Email */
+            email: string | null;
             /** Id */
             id: string;
             /**
@@ -904,7 +1078,7 @@ export interface components {
          * Scope
          * @enum {string}
          */
-        Scope: "tenants:read" | "tenants:write" | "models:read" | "models:write" | "migrations:read" | "migrations:write" | "tuples:read" | "tuples:write" | "audit:read" | "cache:read" | "cache:write" | "metrics:read" | "service_accounts:read" | "service_accounts:write" | "operators:read" | "operators:write";
+        Scope: "tenants:read" | "tenants:write" | "models:read" | "models:write" | "migrations:read" | "migrations:write" | "tuples:read" | "tuples:write" | "audit:read" | "cache:read" | "cache:write" | "metrics:read" | "service_accounts:read" | "service_accounts:write" | "operators:read" | "operators:write" | "identity:write";
         /** ServiceAccountCreateRequest */
         ServiceAccountCreateRequest: {
             /** Description */
@@ -980,6 +1154,8 @@ export interface components {
         TenantDeprovisionOut: {
             /** Cache Entries Deleted */
             cache_entries_deleted: number;
+            /** Keycloak Removed */
+            keycloak_removed: string[];
             /** Roles Removed */
             roles_removed: number;
             /**
@@ -989,6 +1165,8 @@ export interface components {
             status: "deprovisioned";
             /** Tenant Id */
             tenant_id: string;
+            /** Warnings */
+            warnings: string[];
         };
         /** TenantList */
         TenantList: {
@@ -1348,9 +1526,173 @@ export interface operations {
             };
         };
     };
-    list_operators_api_v1_operators_get: {
+    apply_api_v1_onboarding_apply_post: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OnboardingApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_onboarding_jobs_api_v1_onboarding_jobs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_onboarding_job_api_v1_onboarding_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_v1_onboarding_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OnboardingPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardingPreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_template_api_v1_onboarding_template_get: {
+        parameters: {
+            query?: {
+                format?: "yaml" | "json";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "application/yaml": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_operators_api_v1_operators_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1364,6 +1706,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperatorList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { DataTable } from "@/components/app/data-table";
+import { PrincipalName } from "@/components/app/principal-name";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { rollbackModel, syncModel } from "@/lib/actions";
@@ -13,9 +14,11 @@ import type { DryRunResult, ModelSyncResult, ModelVersion } from "@/lib/types";
 interface TenantModelPanelProps {
   tenantId: string;
   history: ModelVersion[];
+  /** Principal ID to email. */
+  emails: Map<string, string>;
 }
 
-export function TenantModelPanel({ tenantId, history }: TenantModelPanelProps) {
+export function TenantModelPanel({ tenantId, history, emails }: TenantModelPanelProps) {
   const [dryRunResult, setDryRunResult] = useState<DryRunResult | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -82,7 +85,7 @@ export function TenantModelPanel({ tenantId, history }: TenantModelPanelProps) {
             },
             { header: "Model ID", cell: (v: ModelVersion) => <code className="text-xs">{v.model_id}</code> },
             { header: "Change summary", cell: (v: ModelVersion) => v.change_summary ?? "—" },
-            { header: "By", cell: (v: ModelVersion) => v.created_by ?? "—" },
+            { header: "By", cell: (v: ModelVersion) => <PrincipalName id={v.created_by} emails={emails} /> },
             {
               header: "",
               className: "text-right",

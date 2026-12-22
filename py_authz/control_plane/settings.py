@@ -165,7 +165,21 @@ class ControlPlaneSettings:
     #: development.
     allow_shared_unauthenticated_fga: bool = False
 
+    #: Keycloak provisioning for tenant onboarding (CP-20): a confidential
+    #: client whose service account holds `realm-management` roles. Without
+    #: it, onboarding covers OpenFGA only. The realm defaults to the one
+    #: operators sign in to.
+    keycloak_client_id: str | None = None
+    keycloak_client_secret: str | None = None
+    keycloak_issuer: str | None = None
+    #: Email new users a set-password link. Needs SMTP on the realm.
+    keycloak_send_invites: bool = False
+
     extra: dict = field(default_factory=dict)
+
+    @property
+    def effective_keycloak_issuer(self) -> str:
+        return self.keycloak_issuer or self.oidc_issuer
 
     @property
     def rbac_shares_product_fga(self) -> bool:
@@ -230,4 +244,8 @@ class ControlPlaneSettings:
                 if a.strip()
             )
             or None,
+            keycloak_client_id=os.environ.get("CONTROL_PLANE_KEYCLOAK_CLIENT_ID") or None,
+            keycloak_client_secret=os.environ.get("CONTROL_PLANE_KEYCLOAK_CLIENT_SECRET") or None,
+            keycloak_issuer=os.environ.get("CONTROL_PLANE_KEYCLOAK_ISSUER") or None,
+            keycloak_send_invites=_env_bool("CONTROL_PLANE_KEYCLOAK_SEND_INVITES", False),
         )

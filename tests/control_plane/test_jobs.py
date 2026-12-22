@@ -169,7 +169,8 @@ async def test_runner_marks_failed_on_exception_without_losing_the_job(patched_a
 
     finished = await store.get(job.id)
     assert finished.status == FAILED
-    assert finished.result["error"] == "boom"
+    # The exception's own text can name internal hosts; it's in the log.
+    assert finished.result["error"] == "Internal error; see the control-plane log"
     assert finished.result["error_type"] == "RuntimeError"
 
 

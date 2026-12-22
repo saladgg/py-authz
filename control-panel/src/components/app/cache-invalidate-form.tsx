@@ -28,7 +28,7 @@ export function CacheInvalidateForm() {
       if (result.success) {
         toast.success(
           typeof result.data.deleted === "number"
-            ? `Invalidated ${result.data.deleted} key(s).`
+            ? `Invalidated ${result.data.deleted} cached ${result.data.deleted === 1 ? "decision" : "decisions"}.`
             : "Invalidated.",
         );
       } else {

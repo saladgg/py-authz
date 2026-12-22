@@ -31,8 +31,9 @@ interface ConfirmDialogProps {
   destructive?: boolean;
   /** Typically a Server Action bound to its arguments — see
    * `lib/actions.ts`. Returning `{ success: false, error }` shows the
-   * error via toast without closing the dialog; throwing does the same. */
-  onConfirm: () => Promise<{ success: boolean; error?: string }>;
+   * error via toast without closing the dialog; throwing does the same.
+   * `warnings` are shown as well as the success message. */
+  onConfirm: () => Promise<{ success: boolean; error?: string; warnings?: string[] }>;
   successMessage?: string;
 }
 
@@ -62,6 +63,7 @@ export function ConfirmDialog({
       const result = await onConfirm();
       if (result.success) {
         toast.success(successMessage ?? "Done.");
+        for (const warning of result.warnings ?? []) toast.warning(warning, { duration: 15_000 });
         setOpen(false);
       } else {
         toast.error(result.error ?? "Something went wrong.");

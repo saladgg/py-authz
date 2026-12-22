@@ -1,13 +1,13 @@
+import { unstable_rethrow } from "next/navigation";
 import type { NextRequest } from "next/server";
 
-import { apiFetch } from "@/lib/api";
+import { readAuditExport } from "@/lib/audit-export";
 import { toCsv } from "@/lib/csv";
+import { publicErrorMessage, publicErrorStatus } from "@/lib/errors";
 import { getValidSession } from "@/lib/session";
-import type { AuditLogEntry, ListResponse } from "@/lib/types";
+import type { AuditLogEntry } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
-
-const EXPORT_ROW_LIMIT = 2000;
 
 /**
  * CSV/JSON export for the Audit Log screen (CP-14). A Route Handler
@@ -31,15 +31,18 @@ export async function GET(request: NextRequest) {
       .filter(([, value]) => value !== undefined),
   );
 
-  const result = await apiFetch<ListResponse<AuditLogEntry>>("/api/v1/audit-logs", {
-    session,
-    searchParams: { ...filters, limit: EXPORT_ROW_LIMIT },
-  });
+  let items: AuditLogEntry[];
+  try {
+    items = await readAuditExport(session, filters);
+  } catch (error) {
+    unstable_rethrow(error);
+    return new Response(publicErrorMessage(error), { status: publicErrorStatus(error) });
+  }
 
   const filename = `audit-log.${format}`;
 
   if (format === "json") {
-    return new Response(JSON.stringify(result.items, null, 2), {
+    return new Response(JSON.stringify(items, null, 2), {
       headers: {
         "Content-Type": "application/json",
         "Content-Disposition": `attachment; filename="${filename}"`,
@@ -47,7 +50,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  return new Response(toCsv(result.items as unknown as Record<string, unknown>[], CSV_COLUMNS), {
+  return new Response(toCsv(items as unknown as Record<string, unknown>[], CSV_COLUMNS), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="${filename}"`,

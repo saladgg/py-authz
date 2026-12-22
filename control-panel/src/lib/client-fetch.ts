@@ -1,4 +1,4 @@
-import type { ListResponse, MigrationJob, RoleGrant, TupleReadResult } from "./types";
+import type { ListResponse, MigrationJob, OnboardingJob, RoleGrant, TupleReadResult } from "./types";
 
 export type ReadResult<T> = { success: true; data: T } | { success: false; error: string; status: number };
 
@@ -43,6 +43,9 @@ export async function readJson<T>(
 
 export const getMigrationJob = (jobId: string) =>
   readJson<MigrationJob>(`/api/migrations/${encodeURIComponent(jobId)}`);
+
+export const getOnboardingJob = (jobId: string) =>
+  readJson<OnboardingJob>(`/api/onboarding/jobs/${encodeURIComponent(jobId)}`);
 
 export const listRoles = (scope: "system" | "tenant", tenantId?: string) =>
   readJson<ListResponse<RoleGrant>>("/api/roles", { scope, tenant_id: tenantId });

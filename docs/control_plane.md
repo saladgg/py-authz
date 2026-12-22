@@ -312,7 +312,146 @@ docker compose --profile app up -d --build
 
 ---
 
-## 9. Next steps
+## 9. Tenant onboarding from a template
+
+One YAML or JSON file can set up a whole tenant: its OpenFGA store, its
+users, groups and roles in Keycloak, its relationships and policies in
+OpenFGA, and its control-plane operators. Use the panel's **Onboarding**
+screen, or the API:
+
+```bash
+# A starter template listing this deployment's own types and relations
+# (?format=json for JSON):
+curl -s -H "Authorization: Bearer $TOKEN" \
+    http://localhost:8000/api/v1/onboarding/template -o tenant.yaml
+
+# Validate it and see what would change. Writes nothing:
+jq -Rs '{template: .}' tenant.yaml | curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d @- http://localhost:8000/api/v1/onboarding/preview | tee preview.json
+
+# Apply exactly that plan. Returns a job to poll:
+jq -Rs --arg hash "$(jq -r .plan_hash preview.json)" \
+    '{template: ., plan_hash: $hash, reason: "New customer"}' tenant.yaml | curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d @- http://localhost:8000/api/v1/onboarding/apply
+curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v1/onboarding/jobs/<id>
+```
+
+### The template
+
+| Section | What it creates |
+| --- | --- |
+| `tenant` | The OpenFGA store, running the registered model. `if_exists: merge` adds to an existing tenant; the default, `fail`, refuses. |
+| `users` | Keycloak accounts, matched by username. An existing account is linked and never modified. A new one has no password and must set one at first sign-in. |
+| `groups` | Keycloak groups at `/<tenant>/<name>`, with the roles they carry. |
+| `roles` | Keycloak realm roles named `<tenant>:<name>`, and the OpenFGA `permissions` their holders get. |
+| `relationships` | OpenFGA tuples as written, including usersets (`team:x#member`), wildcards and conditions (attribute-based policies). |
+| `operators` | Control-plane roles on this tenant. |
+| `checks` | Access that must be allowed or denied at the end. One that doesn't hold undoes the onboarding. |
+
+`user:<username>` means the user declared in `users`, and is written as
+that account's id, which is the token's `sub`.
+
+A group or role may have an `openfga: {object, relation}` binding, which
+also writes each holder to that object. A role's permissions then go to
+the object's userset. Without a binding they are written for each holder
+in the file, so **someone given the role later in Keycloak doesn't get
+them** until the template is applied again as a merge. Bind roles whose
+membership changes.
+
+The authorization model isn't part of a template: it is defined in code
+and rolled out by `/models/sync` and migrations.
+
+### What makes it safe
+
+- **Nothing changes without a preview.** `plan_hash` covers the template
+  and the live state it was compared with. If either changed, apply
+  answers 409.
+- **It only adds.** Existing accounts, access and tuples are never changed
+  or removed. The same relationship with a different condition is an
+  error.
+- **Failure undoes the run.** Completed steps are undone in reverse, and
+  only what this run created. The job lists anything that couldn't be
+  undone under `rollback_failed`. A crash of the API process itself isn't
+  undone: the job is marked failed at the next start, and applying the
+  template again with `if_exists: merge` completes it.
+- **Groups and roles that onboarding didn't create for this tenant are
+  refused**, because reusing one could hand out whatever it grants.
+- **Files are untrusted input.** Repeated keys, YAML aliases, deep nesting,
+  unknown fields, credentials and files over 512 KiB are rejected.
+
+### Who may do it
+
+| To | You need |
+| --- | --- |
+| Create a tenant with relationships | `system#operator` |
+| Create or link Keycloak users, groups, roles | `system#admin` |
+| Add to an existing tenant | also `admin` on that tenant |
+| Grant `operators` | the same as `POST /operators/roles` |
+
+A service account also needs the `tenants:write` scope, plus
+`tuples:write`, `identity:write` and `operators:write` for the parts it
+uses. Missing permissions are reported before anything is looked up.
+
+### Connecting Keycloak
+
+Without this, onboarding covers OpenFGA only, and `users` just names
+subjects (give each an `id`, the token's `sub`).
+
+Create a confidential client with only **Service accounts roles** enabled,
+and give its service account the `realm-management` roles `manage-users`,
+`view-users`, `query-groups` and `manage-realm` (Keycloak has no narrower
+role that can create realm roles). Then set:
+
+```bash
+export CONTROL_PLANE_KEYCLOAK_CLIENT_ID=py-authz-provisioner
+export CONTROL_PLANE_KEYCLOAK_CLIENT_SECRET=provisioner-dev-secret
+# Only if users live in a different realm than operators:
+# export CONTROL_PLANE_KEYCLOAK_ISSUER=https://idp.example.com/realms/products
+# Email new users a set-password link (needs SMTP on the realm):
+# export CONTROL_PLANE_KEYCLOAK_SEND_INVITES=true
+```
+
+This client can manage every user in its realm. Keep its secret in a
+secret manager, and use a realm that holds only the users py-authz should
+manage.
+
+The values above are the bundled dev realm's. Keycloak imports that file
+only when the realm doesn't exist, so a dev container from before this
+release doesn't have the client: recreate it (this discards its data)
+with `docker compose up -d --force-recreate keycloak`, or add the client
+by hand.
+
+Deprovisioning a tenant also deletes the groups and roles onboarding
+created for it. Accounts stay, because they may be used elsewhere, and so
+does any group someone made by hand under `/<tenant>`. If Keycloak can't
+be reached, the tenant is still deprovisioned and the response's
+`warnings` says what to delete by hand. A service account needs
+`identity:write` for this part.
+
+### Styling the sign-in pages
+
+`docker/keycloak/themes/py-authz` gives Keycloak's sign-in, password and
+error pages the control panel's look, including dark mode. It holds only
+styles, wording and images: the page templates are Keycloak's own
+(`keycloak.v2`, Keycloak 24 or later), so upgrades have nothing to merge.
+
+The dev realm uses it. A dev container from before this release has
+neither the theme nor the setting. `docker compose up -d keycloak`
+recreates it, which **discards its data**: the realm is imported again, and
+`alice` gets a new `sub`, so update `CONTROL_PLANE_BREAK_GLASS_SUBJECT`.
+
+For your own Keycloak, copy the folder to `/opt/keycloak/themes/py-authz`
+(in a container, mount it or `COPY` it into the image) and choose
+**Realm settings > Themes > Login theme**. The heading is the realm's
+display name. To rebrand it, copy the folder under another name and
+change the variables at the top of `login/resources/css/py-authz.css` and
+`login/resources/img/`.
+
+---
+
+## 10. Next steps
 
 - **Rate limiting / secrets hardening.** Already shipped (CP-16, CP-17)
   — the service-account secret-verification path locks out after

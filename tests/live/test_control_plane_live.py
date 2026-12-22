@@ -42,6 +42,7 @@ async def rbac_store_id(fga_api_url):
     try:
         store_id = await client.create_store(name="py-authz-control-plane-live-test")
         yield store_id
+        await client.delete_store(store_id)
     finally:
         await client.aclose()
 

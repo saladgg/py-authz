@@ -11,8 +11,9 @@ from py_authz.control_plane.role_grants import (
     RoleGrant,
     delete_object_role_grants,
     direct_role_grants,
+    object_role_grants,
 )
-from py_authz.core.types import Identity
+from py_authz.core.types import Identity, Resource
 
 
 class OneTuplePerPage:
@@ -79,3 +80,15 @@ async def test_delete_object_role_grants_removes_grants_from_every_page(rbac_aut
     assert [token for obj, token in paging.reads if obj == "tenant:acme"] == [None, "1", "2"]
     assert (await rbac_authz.read_tuples(object="tenant:acme"))["tuples"] == []
     assert await rbac_authz.can("admin", ALICE, Tenant(id="globex").to_resource())
+
+
+@pytest.mark.asyncio
+async def test_object_role_grants_reads_every_page(rbac_authz, paging):
+    """`GET /operators/roles` used to show only OpenFGA's first page."""
+    acme = Tenant(id="acme")
+    for name in ("alice", "bob", "carol"):
+        await rbac_authz.grant(Identity(id=f"user:{name}"), "viewer", acme)
+
+    grants = await object_role_grants(paging, Resource(type=acme.type, id=acme.id))
+
+    assert sorted(grants) == [(f"user:{n}", "viewer") for n in ("alice", "bob", "carol")]

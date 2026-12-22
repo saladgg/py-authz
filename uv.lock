@@ -1413,7 +1413,7 @@ wheels = [
 
 [[package]]
 name = "py-authz"
-version = "2.2.0"
+version = "2.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -1441,6 +1441,7 @@ control-plane = [
     { name = "asyncpg" },
     { name = "fastapi" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "pyyaml" },
     { name = "redis" },
     { name = "starlette" },
     { name = "uvicorn" },
@@ -1516,6 +1517,7 @@ requires-dist = [
     { name = "py-authz", extras = ["fastapi", "redis", "postgres", "keycloak", "prometheus", "otel", "cli"], marker = "extra == 'all'" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'keycloak'", specifier = ">=2.15.0,<3" },
     { name = "pyyaml", marker = "extra == 'cli'", specifier = ">=6.0" },
+    { name = "pyyaml", marker = "extra == 'control-plane'", specifier = ">=6.0" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=8.1.0" },
     { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=1.6.0" },
     { name = "uvicorn", marker = "extra == 'fastapi'", specifier = ">=0.52.4" },

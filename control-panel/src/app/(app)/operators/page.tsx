@@ -1,5 +1,6 @@
 import { DataTable } from "@/components/app/data-table";
 import { PageHeader } from "@/components/app/page-header";
+import { Pagination } from "@/components/app/pagination";
 import { RolesPanel } from "@/components/app/roles-panel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LoadError } from "@/components/app/load-error";
@@ -8,9 +9,20 @@ import { load } from "@/lib/load";
 import { listAllTenantIds } from "@/lib/tenants";
 import type { ListResponse, Operator } from "@/lib/types";
 
-export default async function OperatorsPage() {
+const PAGE_SIZE = 50;
+
+export default async function OperatorsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ offset?: string }>;
+}) {
+  const offset = Math.max(0, Number((await searchParams).offset ?? "0") || 0);
   const [operators, tenants] = await Promise.all([
-    load(apiFetch<ListResponse<Operator>>("/api/v1/operators")),
+    load(
+      apiFetch<ListResponse<Operator>>("/api/v1/operators", {
+        searchParams: { limit: PAGE_SIZE, offset },
+      }),
+    ),
     load(listAllTenantIds()),
   ]);
 
@@ -66,6 +78,13 @@ export default async function OperatorsPage() {
           rows={operators.data.items}
           rowKey={(o) => String(o.id)}
           emptyMessage="No operators have logged in yet."
+        />
+        <Pagination
+          basePath="/operators"
+          offset={offset}
+          pageSize={PAGE_SIZE}
+          shown={operators.data.items.length}
+          total={null}
         />
       </div>
     </div>

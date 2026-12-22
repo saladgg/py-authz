@@ -15,6 +15,7 @@ from py_authz.audit.batching import BatchingAuditLogger
 from py_authz.control_plane import app as app_module
 from py_authz.control_plane.rate_limit import InMemoryRateLimiter, RedisRateLimiter
 from py_authz.control_plane.settings import ControlPlaneSettings
+from py_authz.core.exceptions import ConfigurationError
 from py_authz.core.locks import InProcessLockManager, RedisLockManager
 
 
@@ -338,3 +339,54 @@ def test_rbac_store_with_its_own_credentials_gets_its_own_connection(patched, ev
         assert state.fga_connection.authenticated is False
         assert state.rbac_fga_client.authenticated is True
         assert state.rbac_fga_client._client is not state.fga_connection.client()._client
+
+
+def test_jobs_drain_before_any_connection_closes(patched, events, monkeypatch):
+    """The OpenFGA and Redis connections used to close first, so a job
+    still draining at shutdown failed, and couldn't undo its work."""
+    aclose = app_module.JobRunner.aclose
+
+    async def recorded(self):
+        events.append("jobs_drained")
+        await aclose(self)
+
+    monkeypatch.setattr(app_module.JobRunner, "aclose", recorded)
+    app = app_module.create_app(_settings(redis_url="redis://r:6379/0"))
+    with TestClient(app):
+        connection = app.state.fga_connection
+        close = connection.aclose
+
+        async def close_connection():
+            events.append("close:openfga")
+            await close()
+
+        monkeypatch.setattr(connection, "aclose", close_connection)
+
+    closes = [e for e in events if e.startswith("close:") or e == "jobs_drained"]
+    assert closes[0] == "jobs_drained"
+
+
+def test_keycloak_provisioning_is_optional(patched, events):
+    app = app_module.create_app(_settings())
+    with TestClient(app):
+        assert app.state.onboarding_planner.keycloak is None
+
+    app = app_module.create_app(
+        _settings(
+            keycloak_client_id="prov",
+            keycloak_client_secret="s",  # noqa: S106 — test value
+            keycloak_issuer="https://idp.example/realms/products",
+            keycloak_send_invites=True,
+        )
+    )
+    with TestClient(app):
+        keycloak = app.state.onboarding_planner.keycloak
+        assert keycloak.realm == "products"
+        assert app.state.onboarding_provisioner.send_invites is True
+    assert keycloak._client.is_closed
+
+
+def test_half_configured_keycloak_fails_at_startup(patched, events):
+    app = app_module.create_app(_settings(keycloak_client_id="prov"))
+    with pytest.raises(ConfigurationError, match="KEYCLOAK_CLIENT_SECRET"), TestClient(app):
+        pass

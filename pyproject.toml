@@ -124,6 +124,8 @@ control-plane = [
   # to an IdP.
   "py-authz[fastapi,redis,postgres,keycloak]",
   "argon2-cffi>=23.1.0",
+  # Tenant onboarding templates (CP-20).
+  "pyyaml>=6.0",
 ]
 
 # Optional OpenTelemetry tracing (DX3-20): spans from `AuthzEngine` and

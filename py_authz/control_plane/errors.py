@@ -23,6 +23,7 @@ from py_authz.core.exceptions import (
     ExternalServiceError,
     InvalidAuthzRequest,
     TenantNotFoundError,
+    UpstreamRequestRejected,
 )
 
 logger = logging.getLogger("py_authz.control_plane")
@@ -43,6 +44,19 @@ def status_code_for(exc: AuthzError) -> int:
         if isinstance(exc, exc_type):
             return code
     return 500  # any other AuthzError
+
+
+def public_message(exc: Exception) -> str:
+    """What a job result may say about `exc`. Results are shown to
+    operators; upstream URLs, store ids and unexpected errors' text stay in
+    the log (SEC3-11), so log `exc` as well."""
+    if isinstance(exc, UpstreamRequestRejected):
+        return f"{exc.service} rejected the request" + (f": {exc.detail}" if exc.detail else "")
+    if isinstance(exc, InvalidAuthzRequest):
+        return str(exc)
+    if isinstance(exc, ExternalServiceError):
+        return f"{exc.service or 'A dependency'} is unavailable. Try again shortly"
+    return "Internal error; see the control-plane log"
 
 
 async def authz_error_handler(request: Request, exc: Exception) -> JSONResponse:

@@ -3,15 +3,18 @@ import { JobStatusBadge } from "@/components/app/status-badge";
 import { MigrationRunner } from "@/components/app/migration-runner";
 import { LoadError } from "@/components/app/load-error";
 import { PageHeader } from "@/components/app/page-header";
+import { PrincipalName } from "@/components/app/principal-name";
 import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
+import { loadOperatorEmails } from "@/lib/operators";
 import { listAllTenantIds } from "@/lib/tenants";
 import type { ListResponse, MigrationJob } from "@/lib/types";
 
 export default async function MigrationsPage() {
-  const [tenants, jobs] = await Promise.all([
+  const [tenants, jobs, emails] = await Promise.all([
     load(listAllTenantIds()),
     load(apiFetch<ListResponse<MigrationJob>>("/api/v1/migrations", { searchParams: { limit: 20 } })),
+    loadOperatorEmails(),
   ]);
 
   return (
@@ -42,7 +45,7 @@ export default async function MigrationsPage() {
               header: "Finished",
               cell: (j: MigrationJob) => (j.finished_at ? new Date(j.finished_at).toLocaleString() : "—"),
             },
-            { header: "Initiated by", cell: (j: MigrationJob) => j.initiated_by ?? "—" },
+            { header: "Initiated by", cell: (j: MigrationJob) => <PrincipalName id={j.initiated_by} emails={emails} /> },
           ]}
           rows={jobs.data.items}
           rowKey={(j) => j.id}

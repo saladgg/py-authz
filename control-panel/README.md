@@ -45,6 +45,19 @@ pnpm typecheck  # tsc --noEmit
 pnpm test       # vitest (lib/ + route handlers)
 ```
 
+End-to-end tests (`e2e/`, Playwright) run a production build against the real API, Keycloak and
+OpenFGA. From the repo root:
+
+```bash
+make services-up
+make panel-e2e                       # or: make panel-e2e ARGS="-g 'full template'"
+```
+
+They cover Keycloak's sign-in pages too, whose look comes from `docker/keycloak/themes/py-authz`.
+
+`e2e/run.py` creates a throwaway realm, OpenFGA stores and database, and deletes them afterwards. On
+failure, traces and both servers' logs are in `test-results/`.
+
 ## Project layout
 
 ```
@@ -52,10 +65,11 @@ src/
 ├── app/
 │   ├── api/auth/{login,callback,logout}/route.ts   # OIDC flow (server-only)
 │   ├── api/export/audit-logs/route.ts              # CSV/JSON download
+│   ├── api/onboarding/{template,jobs/[jobId]}/      # template download, job polling
 │   ├── login/page.tsx
 │   ├── (app)/                                       # protected route group (no URL segment)
 │   │   ├── layout.tsx                               # real auth check + nav
-│   │   ├── dashboard/, tenants/, models/, migrations/
+│   │   ├── dashboard/, tenants/, onboarding/, models/, migrations/
 │   │   ├── service-accounts/, operators/, audit/, explorer/, cache/
 ├── components/
 │   ├── ui/                                          # shadcn-generated primitives

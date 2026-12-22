@@ -65,6 +65,8 @@ class ClientCredentialsAuth(httpx.Auth):
             it; it must match OpenFGA's `OPENFGA_AUTHN_OIDC_AUDIENCE`).
         scope: Optional space-separated scopes.
         timeout: Timeout for the token request, in seconds.
+        target: The API the token is for, named in errors. The Keycloak
+            admin client reuses this class (CP-20).
         http_client: Optional client for the token request (tests). When
             omitted, one is created and closed by `aclose()`.
     """
@@ -78,6 +80,7 @@ class ClientCredentialsAuth(httpx.Auth):
         audience: str | None = None,
         scope: str | None = None,
         timeout: float = 5.0,
+        target: str = "OpenFGA",
         http_client: httpx.AsyncClient | None = None,
     ):
         if not (token_url and client_id and client_secret):
@@ -89,6 +92,7 @@ class ClientCredentialsAuth(httpx.Auth):
         self._client_secret = client_secret
         self.audience = audience
         self.scope = scope
+        self._target = target
         self._owns_http_client = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=timeout)
         self._token: str | None = None
@@ -141,8 +145,8 @@ class ClientCredentialsAuth(httpx.Auth):
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             # The error text never includes the form (it holds the secret).
             raise ExternalServiceError(
-                "Failed to obtain an OpenFGA access token from the identity provider",
-                service="openfga-auth",
+                f"Failed to obtain an access token for {self._target} from the identity provider",
+                service=f"{self._target.lower()}-auth",
                 cause=exc,
             ) from exc
         lifetime = float(body.get("expires_in") or _DEFAULT_TOKEN_LIFETIME_SECONDS)

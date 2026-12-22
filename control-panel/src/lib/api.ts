@@ -58,11 +58,24 @@ function buildUrl(path: string, searchParams?: ApiFetchOptions["searchParams"]):
  * needs is the bearer token inside it).
  */
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+  const res = await send(path, options);
+  const data = await parseJson(res);
+  if (!res.ok) throw errorFrom(res, data);
+  return data as T;
+}
+
+/** `apiFetch()` for a route that answers with a file, not JSON. */
+export async function apiFetchText(path: string, options: ApiFetchOptions = {}): Promise<string> {
+  const res = await send(path, options);
+  if (!res.ok) throw errorFrom(res, await parseJson(res));
+  return res.text();
+}
+
+async function send(path: string, options: ApiFetchOptions): Promise<Response> {
   const session = options.session ?? (await requireSession());
 
-  let res: Response;
   try {
-    res = await fetch(buildUrl(path, options.searchParams), {
+    return await fetch(buildUrl(path, options.searchParams), {
       method: options.method ?? "GET",
       headers: {
         Authorization: `Bearer ${session.accessToken}`,
@@ -79,27 +92,25 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     // callers handle one error type; `cause` keeps the detail for logs.
     throw new ApiError(502, null, "Couldn't reach the control-plane API.", { cause });
   }
+}
 
+async function parseJson(res: Response): Promise<unknown> {
   const text = await res.text();
-  let data: unknown = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      // A proxy's HTML 502 page, say. Never surface the raw body.
-      throw new ApiError(res.ok ? 502 : res.status, null, `Unexpected non-JSON response (${res.status}).`);
-    }
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    // A proxy's HTML 502 page, say. Never surface the raw body.
+    throw new ApiError(res.ok ? 502 : res.status, null, `Unexpected non-JSON response (${res.status}).`);
   }
+}
 
-  if (!res.ok) {
-    const detail =
-      data && typeof data === "object" && "detail" in data && typeof data.detail === "string"
-        ? data.detail
-        : undefined;
-    throw new ApiError(res.status, data, detail);
-  }
-
-  return data as T;
+function errorFrom(res: Response, data: unknown): ApiError {
+  const detail =
+    data && typeof data === "object" && "detail" in data && typeof data.detail === "string"
+      ? data.detail
+      : undefined;
+  return new ApiError(res.status, data, detail);
 }
 
 /**

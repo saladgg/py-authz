@@ -35,12 +35,12 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
         <NavSidebar systemRole={principal.system_role} />
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between border-b px-4 md:px-6">
-          <div className="flex items-center gap-1 md:hidden">
+        <header className="flex h-14 items-center justify-between gap-3 border-b px-4 md:px-6">
+          <div className="flex min-w-0 items-center gap-1 md:hidden">
             <MobileNav systemRole={principal.system_role} />
-            <span className="text-sm text-muted-foreground">py-authz control panel</span>
+            <span className="truncate text-sm text-muted-foreground">py-authz control panel</span>
           </div>
-          <div className="ml-auto">
+          <div className="ml-auto flex min-w-0">
             <UserMenu principal={principal} />
           </div>
         </header>

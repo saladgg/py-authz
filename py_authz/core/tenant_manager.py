@@ -1,6 +1,7 @@
 import json
 import re
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 from py_authz.clients.openfga import OpenFGAConnection
 from py_authz.core.exceptions import ConfigurationError, InvalidAuthzRequest
@@ -16,6 +17,15 @@ from py_authz.core.tenant_store import TenantStore
 #: Override via `TenantManager(tenant_id_pattern=...)` if your tenant IDs
 #: need a different shape (e.g. UUIDs, or a `:`-bearing convention).
 DEFAULT_TENANT_ID_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?$")
+
+
+@dataclass(frozen=True)
+class ProvisionResult:
+    """Outcome of `TenantManager.ensure()`."""
+
+    store_id: str
+    #: Whether this call created the tenant (`False`: it already existed).
+    created: bool
 
 
 class TenantManager:
@@ -75,6 +85,14 @@ class TenantManager:
     # Public API
     # -------------------------------------------------------------------
 
+    def validate_tenant_id(self, tenant_id: str) -> None:
+        """Raise `InvalidAuthzRequest` if `tenant_id` doesn't match this
+        manager's `tenant_id_pattern`."""
+        if not self._tenant_id_pattern.fullmatch(tenant_id):
+            raise InvalidAuthzRequest(
+                f"Invalid tenant_id {tenant_id!r}: must match {self._tenant_id_pattern.pattern!r}"
+            )
+
     async def provision(self, tenant_id: str) -> str:
         """
         Provision a tenant.
@@ -87,22 +105,25 @@ class TenantManager:
                 `tenant_id_pattern` — rejected before any lookup, lock
                 acquisition, or store creation is attempted.
         """
-        if not self._tenant_id_pattern.fullmatch(tenant_id):
-            raise InvalidAuthzRequest(
-                f"Invalid tenant_id {tenant_id!r}: must match {self._tenant_id_pattern.pattern!r}"
-            )
+        return (await self.ensure(tenant_id)).store_id
+
+    async def ensure(self, tenant_id: str) -> ProvisionResult:
+        """`provision()`, also reporting whether *this* call created the
+        tenant, so a caller that rolls back on failure (CP-20) never
+        deletes a tenant someone else provisioned."""
+        self.validate_tenant_id(tenant_id)
 
         logger.info(json.dumps({"event": "provision_start", "tenant": tenant_id}))
         existing = await self.tenant_store.get(tenant_id)
         if existing:
-            return existing
+            return ProvisionResult(existing, created=False)
 
         async with self._provision_lock(tenant_id):
             # Re-check under lock: another caller may have provisioned
             # between our initial get() and lock acquisition.
             existing = await self.tenant_store.get(tenant_id)
             if existing:
-                return existing
+                return ProvisionResult(existing, created=False)
 
             client = self.connection.client()
             # Assigned only once `create_store()` succeeds. Referencing an
@@ -127,7 +148,7 @@ class TenantManager:
                         }
                     )
                 )
-                return store_id
+                return ProvisionResult(store_id, created=True)
             except Exception:
                 logger.exception(
                     json.dumps(
@@ -200,10 +221,7 @@ class TenantManager:
             InvalidAuthzRequest: if `tenant_id` doesn't match
                 `tenant_id_pattern`.
         """
-        if not self._tenant_id_pattern.fullmatch(tenant_id):
-            raise InvalidAuthzRequest(
-                f"Invalid tenant_id {tenant_id!r}: must match {self._tenant_id_pattern.pattern!r}"
-            )
+        self.validate_tenant_id(tenant_id)
 
         logger.info(json.dumps({"event": "deprovision_start", "tenant": tenant_id}))
 

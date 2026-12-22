@@ -15,7 +15,8 @@ from py_authz.control_plane.deps import (
     get_migration_manager,
     get_tenant_store,
 )
-from py_authz.control_plane.jobs import Job, JobRunner, JobStore
+from py_authz.control_plane.errors import public_message
+from py_authz.control_plane.jobs import JobRunner, JobStore
 from py_authz.control_plane.responses import JobList, JobOut, MigrationDryRunOut
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, MigrationRequest
 from py_authz.control_plane.scopes import Scope
@@ -31,19 +32,7 @@ router = APIRouter(prefix="/migrations", tags=["migrations"])
 _require_operator = require_system_role("operator", scope=Scope.MIGRATIONS_WRITE)
 _require_auditor = require_system_role("auditor", scope=Scope.MIGRATIONS_READ)
 
-
-def _job_dict(job: Job) -> dict:
-    return {
-        "id": job.id,
-        "kind": job.kind,
-        "status": job.status,
-        "params": job.params,
-        "result": job.result,
-        "initiated_by": job.initiated_by,
-        "started_at": job.started_at.isoformat() if job.started_at else None,
-        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-        "created_at": job.created_at.isoformat(),
-    }
+_JOB_KIND = "migrate"
 
 
 async def _resolve_tenant_ids(body: MigrationRequest, tenant_store) -> list[str]:
@@ -87,24 +76,26 @@ async def start_migration(
         batch = await migration_manager.migrate_all(tenant_ids, concurrency=concurrency)
         return {
             "succeeded": batch.succeeded,
-            "failed": {tenant_id: str(exc) for tenant_id, exc in batch.failed.items()},
+            # `migrate_all` logs each one in full.
+            "failed": {tid: public_message(exc) for tid, exc in batch.failed.items()},
         }
 
     job = await job_runner.submit(
-        kind="migrate",
+        kind=_JOB_KIND,
         params={"tenant_ids": tenant_ids, "all_tenants": body.all_tenants},
         initiated_by=principal.identity.id,
         work=work,
     )
-    return _job_dict(job)
+    return job.to_dict()
 
 
 @router.get("/{job_id}", response_model=JobOut, dependencies=[Depends(_require_auditor)])
 async def get_migration_job(job_id: str, job_store: JobStore = Depends(get_job_store)) -> dict:
     job = await job_store.get(job_id)
-    if job is None:
+    # Other job kinds have their own routes and scopes (CP-20).
+    if job is None or job.kind != _JOB_KIND:
         raise HTTPException(status_code=404, detail=f"No such job: {job_id}")
-    return _job_dict(job)
+    return job.to_dict()
 
 
 @router.get("", response_model=JobList, dependencies=[Depends(_require_auditor)])
@@ -113,5 +104,5 @@ async def list_migration_jobs(
     offset: int = Query(0, ge=0),
     job_store: JobStore = Depends(get_job_store),
 ) -> dict:
-    jobs = await job_store.list(kind="migrate", limit=limit, offset=offset)
-    return {"items": [_job_dict(j) for j in jobs]}
+    jobs = await job_store.list(kind=_JOB_KIND, limit=limit, offset=offset)
+    return {"items": [j.to_dict() for j in jobs]}

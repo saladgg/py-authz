@@ -1,17 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-
 import { JobStatusBadge } from "@/components/app/status-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getMigrationJob } from "@/lib/client-fetch";
 import type { MigrationJob } from "@/lib/types";
-
-const TERMINAL_STATUSES = new Set(["succeeded", "partial", "failed", "cancelled"]);
-const POLL_INTERVAL_MS = 2000;
-/** Stop polling after this long (REL3-3) — a job orphaned by a crash is
- * settled by the API's startup reaper, not by polling it forever. */
-const MAX_POLL_MS = 10 * 60 * 1000;
+import { useJob } from "@/lib/use-job";
 
 /**
  * Live job-progress polling against `GET /migrations/{job_id}` (CP-7/
@@ -20,25 +13,7 @@ const MAX_POLL_MS = 10 * 60 * 1000;
  * gives every poll a consistent row to read).
  */
 export function JobStatusPoller({ initialJob }: { initialJob: MigrationJob }) {
-  const [job, setJob] = useState(initialJob);
-  const [gaveUp, setGaveUp] = useState(false);
-
-  useEffect(() => {
-    if (TERMINAL_STATUSES.has(job.status) || gaveUp) return;
-
-    const startedAt = Date.now();
-    const interval = setInterval(async () => {
-      if (Date.now() - startedAt > MAX_POLL_MS) {
-        clearInterval(interval);
-        setGaveUp(true);
-        return;
-      }
-      const result = await getMigrationJob(job.id);
-      if (result.success) setJob(result.data);
-    }, POLL_INTERVAL_MS);
-
-    return () => clearInterval(interval);
-  }, [job.id, job.status, gaveUp]);
+  const { job, gaveUp } = useJob(initialJob, getMigrationJob);
 
   const succeeded = job.result?.succeeded ?? {};
   const failed = job.result?.failed ?? {};

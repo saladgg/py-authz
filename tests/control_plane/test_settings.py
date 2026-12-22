@@ -91,3 +91,24 @@ def test_prometheus_settings(monkeypatch):
     )
     settings = ControlPlaneSettings.from_env()
     assert (settings.prometheus_metrics, settings.metrics_token) == (True, "tok")
+
+
+def test_keycloak_provisioning_settings(monkeypatch):
+    _set_env(monkeypatch, {})
+    settings = ControlPlaneSettings.from_env()
+    assert settings.keycloak_client_id is None and settings.keycloak_send_invites is False
+    assert settings.effective_keycloak_issuer == settings.oidc_issuer
+
+    _set_env(
+        monkeypatch,
+        {
+            "CONTROL_PLANE_KEYCLOAK_CLIENT_ID": "prov",
+            "CONTROL_PLANE_KEYCLOAK_CLIENT_SECRET": "s",
+            "CONTROL_PLANE_KEYCLOAK_ISSUER": "https://kc/realms/products",
+            "CONTROL_PLANE_KEYCLOAK_SEND_INVITES": "true",
+        },
+    )
+    settings = ControlPlaneSettings.from_env()
+    assert (settings.keycloak_client_id, settings.keycloak_client_secret) == ("prov", "s")
+    assert settings.effective_keycloak_issuer == "https://kc/realms/products"
+    assert settings.keycloak_send_invites is True

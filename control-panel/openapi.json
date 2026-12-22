@@ -642,6 +642,185 @@
         "title": "ModelVersionOut",
         "type": "object"
       },
+      "OnboardingActionOut": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "create",
+              "exists"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "status",
+          "detail"
+        ],
+        "title": "OnboardingActionOut",
+        "type": "object"
+      },
+      "OnboardingApplyRequest": {
+        "properties": {
+          "plan_hash": {
+            "title": "Plan Hash",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "template": {
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "plan_hash",
+          "reason"
+        ],
+        "title": "OnboardingApplyRequest",
+        "type": "object"
+      },
+      "OnboardingIssueOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "code",
+          "message",
+          "path",
+          "line"
+        ],
+        "title": "OnboardingIssueOut",
+        "type": "object"
+      },
+      "OnboardingPreviewOut": {
+        "description": "`plan_hash` is null exactly when the template can't be applied.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/OnboardingActionOut"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/OnboardingIssueOut"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "keycloak_enabled": {
+            "title": "Keycloak Enabled",
+            "type": "boolean"
+          },
+          "plan_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Hash"
+          },
+          "tenant_exists": {
+            "title": "Tenant Exists",
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "tenant_id",
+          "tenant_exists",
+          "plan_hash",
+          "issues",
+          "actions",
+          "keycloak_enabled"
+        ],
+        "title": "OnboardingPreviewOut",
+        "type": "object"
+      },
+      "OnboardingPreviewRequest": {
+        "description": "`template` is the file's text, YAML or JSON (CP-20). Its size is\nchecked by the parser, which reports it like any other problem.",
+        "properties": {
+          "template": {
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "title": "OnboardingPreviewRequest",
+        "type": "object"
+      },
       "OperatorList": {
         "properties": {
           "items": {
@@ -695,6 +874,17 @@
       },
       "PrincipalOut": {
         "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -742,6 +932,7 @@
         },
         "required": [
           "id",
+          "email",
           "kind",
           "scopes",
           "system_role"
@@ -932,7 +1123,8 @@
           "service_accounts:read",
           "service_accounts:write",
           "operators:read",
-          "operators:write"
+          "operators:write",
+          "identity:write"
         ],
         "title": "Scope",
         "type": "string"
@@ -1192,6 +1384,13 @@
             "title": "Cache Entries Deleted",
             "type": "integer"
           },
+          "keycloak_removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keycloak Removed",
+            "type": "array"
+          },
           "roles_removed": {
             "title": "Roles Removed",
             "type": "integer"
@@ -1204,13 +1403,22 @@
           "tenant_id": {
             "title": "Tenant Id",
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
           "status",
           "tenant_id",
           "roles_removed",
-          "cache_entries_deleted"
+          "cache_entries_deleted",
+          "keycloak_removed",
+          "warnings"
         ],
         "title": "TenantDeprovisionOut",
         "type": "object"
@@ -1944,10 +2152,262 @@
         ]
       }
     },
+    "/api/v1/onboarding/apply": {
+      "post": {
+        "description": "Start the previewed onboarding as a background job. If any step\nfails, everything this job created is undone.",
+        "operationId": "apply_api_v1_onboarding_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardingApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply",
+        "tags": [
+          "onboarding"
+        ]
+      }
+    },
+    "/api/v1/onboarding/jobs": {
+      "get": {
+        "operationId": "list_onboarding_jobs_api_v1_onboarding_jobs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Onboarding Jobs",
+        "tags": [
+          "onboarding"
+        ]
+      }
+    },
+    "/api/v1/onboarding/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_onboarding_job_api_v1_onboarding_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Onboarding Job",
+        "tags": [
+          "onboarding"
+        ]
+      }
+    },
+    "/api/v1/onboarding/preview": {
+      "post": {
+        "description": "Validate a template and list what applying it would do. Writes\nnothing. An invalid template is a normal (200) answer with `issues`.",
+        "operationId": "preview_api_v1_onboarding_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardingPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview",
+        "tags": [
+          "onboarding"
+        ]
+      }
+    },
+    "/api/v1/onboarding/template": {
+      "get": {
+        "description": "A starter template using this deployment's own model. The YAML one\ndocuments every section.",
+        "operationId": "download_template_api_v1_onboarding_template_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "yaml",
+              "enum": [
+                "yaml",
+                "json"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {},
+              "application/yaml": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Template",
+        "tags": [
+          "onboarding"
+        ]
+      }
+    },
     "/api/v1/operators": {
       "get": {
         "description": "Every subject that has ever logged in (see `OperatorStore.\nrecord_login()`) \u2014 the pool a role can be assigned to. Doesn't itself\nsay what role each one holds; see `GET /operators/roles` for that.",
         "operationId": "list_operators_api_v1_operators_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1958,6 +2418,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "List Operators",
@@ -2303,7 +2773,7 @@
         ]
       },
       "post": {
-        "description": "Provisions immediately (creates the real OpenFGA store + syncs\nthe current model) rather than deferring to the async job system\n(CP-7) \u2014 provisioning a single tenant is fast (one store creation,\none model sync), unlike an all-tenants migration.",
+        "description": "Provisions immediately (creates the real OpenFGA store + syncs\nthe current model) rather than deferring to the async job system\n(CP-7) \u2014 provisioning a single tenant is fast (one store creation,\none model sync), unlike an all-tenants migration.\n\nThe caller becomes `tenant#admin` of a tenant this call creates:\nsystem roles don't reach into tenants, so otherwise nobody could open\nit. For a tenant that already exists nothing is granted, or any\noperator could make themselves its admin.",
         "operationId": "create_tenant_api_v1_tenants_post",
         "requestBody": {
           "content": {
@@ -2345,7 +2815,7 @@
     },
     "/api/v1/tenants/{tenant_id}": {
       "delete": {
-        "description": "Deletes the real OpenFGA store and this tenant's `tenants`/\n`tenant_models` rows (see `TenantManager.deprovision()`, CP-4).\nIdempotent \u2014 deprovisioning an already-gone tenant is a no-op, not\na 404, matching `TenantStore.delete()`'s contract.\n\nThen removes everything else tied to the tenant id, which used to\noutlive it:\n\n- every role grant on `tenant:<id>` in the RBAC store (SEC3-7) \u2014\n  tenant ids are human-chosen and get reused, and a new tenant under\n  the same id used to inherit the old tenant's admins;\n- this process's cached `Authz` for it (REL3-4), bound to the store\n  that was just deleted;\n- its cached decisions (namespaced by the old store id).",
+        "description": "Deletes the real OpenFGA store and this tenant's `tenants`/\n`tenant_models` rows (see `TenantManager.deprovision()`, CP-4).\nIdempotent \u2014 deprovisioning an already-gone tenant is a no-op, not\na 404, matching `TenantStore.delete()`'s contract.\n\nThen removes everything else tied to the tenant id, which used to\noutlive it:\n\n- every role grant on `tenant:<id>` in the RBAC store (SEC3-7) \u2014\n  tenant ids are human-chosen and get reused, and a new tenant under\n  the same id used to inherit the old tenant's admins;\n- this process's cached `Authz` for it (REL3-4), bound to the store\n  that was just deleted;\n- its cached decisions (namespaced by the old store id);\n- the Keycloak groups and roles onboarding created for it (CP-20).\n  Accounts stay: they may be used elsewhere.",
         "operationId": "deprovision_tenant_api_v1_tenants__tenant_id__delete",
         "parameters": [
           {
