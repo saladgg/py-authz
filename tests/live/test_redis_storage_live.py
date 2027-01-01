@@ -9,8 +9,11 @@ against a real `redis-py` client, which is exactly how the `set()`
 signature mismatch (REL-1) and the undecoded-bytes bug (REL-2) shipped.
 """
 
+import uuid
+
 import pytest
 
+from py_authz.cache.redis import RedisCache
 from py_authz.storage.hybrid import HybridTenantStore
 from py_authz.storage.redis import RedisModelRegistry, RedisTenantStore
 
@@ -77,3 +80,29 @@ async def test_hybrid_store_composes_with_real_redis_tenant_store():
     # Served from the Redis cache without touching "Postgres" again.
     pg._data.clear()
     assert await store.get("t1") == "store-1"
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_cache_refuses_a_result_overtaken_by_an_invalidation():
+    """The compare-and-set is a Lua script, which the unit tests' fake
+    Redis can't run."""
+    prefix = f"py_authz_test_{uuid.uuid4().hex}:"
+    cache, replica = (RedisCache(REDIS_URL, prefix=prefix) for _ in range(2))
+    try:
+        assert await cache.version() == ""
+        assert await cache.set_if_version("k", True, 60, "") is True
+        assert await cache.get("k") is True
+        assert 0 < await cache._client.ttl(f"{prefix}k") <= 60
+
+        await replica.delete("k")
+
+        assert await cache.set_if_version("k", True, 60, "") is False
+        assert await cache.get("k") is None
+        assert await cache.set_if_version("k", False, 60, await cache.version()) is True
+        assert await cache.get("k") is False
+    finally:
+        await cache.clear()
+        await cache._client.delete(f"version:{prefix}")
+        await cache.close()
+        await replica.close()

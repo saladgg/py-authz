@@ -26,6 +26,7 @@ from py_authz.cache.redis import RedisCache
 from py_authz.clients.keycloak import KeycloakAdminClient
 from py_authz.clients.openfga import OpenFGAClient, OpenFGAConnection
 from py_authz.control_plane import rbac_model
+from py_authz.control_plane.body_limit import BodyLimitMiddleware
 from py_authz.control_plane.bootstrap import BreakGlassBootstrapper
 from py_authz.control_plane.errors import authz_error_handler
 from py_authz.control_plane.jobs import JobRunner, JobStore
@@ -445,6 +446,9 @@ def create_app(settings: ControlPlaneSettings | None = None) -> FastAPI:
     app.state.settings = settings
 
     app.add_exception_handler(AuthzError, authz_error_handler)
+    # Added before the request logging, so it runs inside it: a refused
+    # body is still logged and gets an `X-Request-ID`.
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
     install_request_logging(app)  # CP-18
 
     # `/health` is deliberately unauthenticated and unversioned — a load

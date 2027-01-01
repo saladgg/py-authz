@@ -1,3 +1,5 @@
+import uuid
+
 from py_authz.cache.base import BaseCache
 from py_authz.utils.deps import REDIS_CLIENT_DEFAULTS, require_redis
 
@@ -53,6 +55,8 @@ class RedisCache(BaseCache):
             client if client is not None else redis.from_url(url, **REDIS_CLIENT_DEFAULTS)
         )
         self._prefix = prefix
+        # Outside `prefix`, so `clear()` and `count_keys()` never see it.
+        self._version_key = f"version:{prefix}"
 
     def _key(self, key: str) -> str:
         """
@@ -100,7 +104,36 @@ class RedisCache(BaseCache):
         """
         Delete a key from Redis.
         """
+        await self._bump_version()
         await self._client.delete(self._key(key))
+
+    async def version(self) -> str:
+        """
+        See `BaseCache.version()`. Shared by every process using this
+        prefix, so an invalidation on one replica also stops the others
+        from caching a check they had already started.
+        """
+        value = await self._client.get(self._version_key)
+        return value.decode() if value is not None else ""
+
+    async def set_if_version(self, key: str, value: bool, ttl: int, version: str) -> bool:
+        """See `BaseCache.set_if_version()`."""
+        stored = await self._client.eval(
+            _SET_IF_VERSION,
+            2,
+            self._version_key,
+            self._key(key),
+            version,
+            "1" if value else "0",
+            ttl,
+        )
+        return bool(stored)
+
+    async def _bump_version(self) -> None:
+        """Always *before* deleting: a stale result is then either written
+        first and deleted, or refused. A random value rather than a
+        counter, so it can expire without ever repeating."""
+        await self._client.set(self._version_key, uuid.uuid4().hex, ex=_VERSION_TTL)
 
     async def clear(self) -> None:
         """
@@ -199,6 +232,7 @@ class RedisCache(BaseCache):
         """`SCAN` with a large `COUNT` and `UNLINK` in batches (REL3-18) —
         previously one `DELETE` round trip per key on a `COUNT 10` scan,
         i.e. ~100k SCANs and up to 1M round trips for 1M keys."""
+        await self._bump_version()
         deleted = 0
         batch: list = []
         async for key in self._client.scan_iter(match=pattern, count=_SCAN_COUNT):
@@ -213,6 +247,18 @@ class RedisCache(BaseCache):
 
 _SCAN_COUNT = 1000
 _DELETE_BATCH = 500
+
+#: Seconds a version outlives its invalidation. It only has to outlast
+#: the slowest check that was in flight at the time.
+_VERSION_TTL = 3600
+
+_SET_IF_VERSION = """
+if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then
+    return 0
+end
+redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3])
+return 1
+"""
 
 
 def _glob_escape(value: str) -> str:

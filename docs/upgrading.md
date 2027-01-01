@@ -6,6 +6,18 @@ break or surprise an existing deployment. Newest first.
 
 ## Unreleased
 
+- **Revokes can no longer be undone by a check already in progress.**
+  `RedisCache` now needs a client with `eval` (Lua scripts) and keeps one
+  extra key, `version:<prefix>`. If you restrict Redis by ACL, allow both.
+  Upgrade every replica: older ones don't take part.
+- **`grant`/`revoke` no longer raise when only the cache fails.** The error
+  is logged and the invalidation retried. Alert on
+  `authz_cache_invalidation_failed_total`.
+- **`invalidate_from_changes()` drops all entries when a changed tuple's
+  subject isn't a `user:` or `service_account:`.** Set
+  `AuthzEngine(principal_types=...)` if yours have other types.
+- **The control plane answers 413 to bodies over 2 MiB.** Change it with
+  `CONTROL_PLANE_MAX_BODY_BYTES`.
 - **Tenant onboarding from a template** (CP-20), at `/api/v1/onboarding`
   and in the control panel. The `control-plane` extra now needs `pyyaml`.
   It works for OpenFGA straight away; to create Keycloak users, groups and

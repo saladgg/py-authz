@@ -79,3 +79,28 @@ class BaseCache(ABC):
             - Use with caution in production environments.
         """
         raise NotImplementedError
+
+    # ------------------------------------------------------------------
+    # Optional: refuse results that an invalidation has overtaken
+    # ------------------------------------------------------------------
+
+    async def version(self) -> str | None:
+        """
+        A marker that changes on every `delete`/`clear`/bulk delete.
+
+        `AuthzEngine` reads it before asking OpenFGA and passes it to
+        `set_if_version()` with the answer. Without it, a check that
+        started before a revoke could finish after it and cache the old
+        "allowed" again. `None` (the default) means the backend doesn't
+        track versions: results are then only guarded against
+        invalidations made by the same engine.
+        """
+        return None
+
+    async def set_if_version(self, key: str, value: bool, ttl: int, version: str) -> bool:
+        """
+        `set()`, but only if `version()` still returns `version`. The
+        comparison and the write must be atomic. Implement this together
+        with `version()`. Returns whether the value was stored.
+        """
+        raise NotImplementedError

@@ -487,9 +487,11 @@ class Authz:
         which `grant()`/`revoke()` never see (DX3-19).
 
         For each changed tuple with a plain subject (`user:alice`), every
-        cached decision for that subject is dropped. A userset or
-        wildcard subject (`group:eng#member`, `user:*`) can change anyone's
-        access, so it purges this engine's whole cache namespace.
+        cached decision for that subject is dropped. Any other subject (a
+        userset `group:eng#member`, a wildcard `user:*`, or an object such
+        as a document's parent `folder:x`) can change anyone's access, so
+        it purges this engine's whole cache namespace. Which types count
+        as plain subjects: `AuthzEngine(principal_types=...)`.
 
         Run it on a timer and pass back the token it returns (store it if
         you need to survive restarts). The first call, with no token,
@@ -507,12 +509,7 @@ class Authz:
                 start_time=None if token else start_time,
             )
             changes = page["changes"]
-            subjects = {change["user"] for change in changes}
-            if any("#" in s or s.endswith(":*") for s in subjects):
-                await self._engine.purge_cache()
-            else:
-                for subject in subjects:
-                    await self._engine.invalidate_identity(subject)
+            await self._engine.invalidate_subjects({change["user"] for change in changes})
             next_token = page["continuation_token"] or token
             if len(changes) < page_size or next_token == token:
                 return next_token
@@ -572,7 +569,7 @@ class Authz:
             reason=reason,
             actor=actor,
         )
-        await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([(identity, relation, resource)])
 
     async def revoke(
         self,
@@ -609,7 +606,7 @@ class Authz:
             reason=reason,
             actor=actor,
         )
-        await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([(identity, relation, resource)])
 
     async def grant_many(
         self,
@@ -642,7 +639,7 @@ class Authz:
                 reason=reason,
                 actor=actor,
             )
-            await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([t[:3] for t in tuples])
 
     async def revoke_many(
         self,
@@ -680,22 +677,29 @@ class Authz:
                 reason=reason,
                 actor=actor,
             )
-            await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([t[:3] for t in tuples])
 
-    async def _invalidate_cache(self, identity, relation: str, resource) -> None:
-        if not self._engine.cache:
+    async def _invalidate_cache(self, tuples: list[tuple]) -> None:
+        """Drop what these `(identity, relation, resource)` writes made
+        stale. Never raises for a cache failure: the write has happened."""
+        engine = self._engine
+        if not engine.cache:
             return
 
-        if self._engine.invalidate_identity_on_write:
-            await self._engine.invalidate_identity(identity.id)
-            return
+        async def invalidate() -> None:
+            if engine.invalidate_identity_on_write:
+                await engine.invalidate_subjects({identity.id for identity, _, _ in tuples})
+                return
+            # Through the engine, not `engine.cache`, so this respects
+            # `cache_namespace` scoping (see SEC2-4).
+            for identity, relation, resource in tuples:
+                await engine.invalidate(
+                    AuthzRequest(
+                        identity=identity, action=relation, resource=_to_resource(resource)
+                    )
+                )
 
-        # Routed through `AuthzEngine.invalidate()` (rather than touching
-        # `self._engine.cache` directly) so this respects `cache_namespace`
-        # scoping — required once a cache is shared across engines/tenants
-        # (see SEC2-4).
-        request = AuthzRequest(identity=identity, action=relation, resource=_to_resource(resource))
-        await self._engine.invalidate(request)
+        await engine.invalidate_after_write(invalidate)
 
     async def aclose(self, *, flush_audit_timeout: float | None = 5.0) -> None:
         """

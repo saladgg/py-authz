@@ -53,6 +53,15 @@ class FakeRedis:
     async def set(self, key, value, ex=None):
         self.store[key] = value.encode() if isinstance(value, str) else value
 
+    async def eval(self, script, numkeys, *args):
+        """Only `RedisCache`'s compare-and-set (the real script runs in
+        `tests/live/test_redis_storage_live.py`)."""
+        version_key, key, version, value, _ttl = args
+        if self.store.get(version_key, b"").decode() != version:
+            return 0
+        await self.set(key, value)
+        return 1
+
     async def delete(self, *keys):
         return sum(self.store.pop(k, None) is not None for k in keys)
 

@@ -58,6 +58,7 @@ class InMemoryCache(BaseCache):
         # least-recently-used entry at the front, cheap to evict from.
         self._store: OrderedDict[str, tuple[bool, float]] = OrderedDict()
         self.max_size = max_size
+        self._version = 0
 
         # Optional lock for safer concurrent access
         self._lock = asyncio.Lock()
@@ -99,15 +100,28 @@ class InMemoryCache(BaseCache):
             value (bool): Value to store.
             ttl (int): Time-to-live in seconds.
         """
-        expiry = self._clock() + ttl
-
         async with self._lock:
-            self._store[key] = (value, expiry)
-            self._store.move_to_end(key)
+            self._put(key, value, ttl)
 
-            if self.max_size is not None:
-                while len(self._store) > self.max_size:
-                    self._store.popitem(last=False)
+    def _put(self, key: str, value: bool, ttl: int) -> None:
+        self._store[key] = (value, self._clock() + ttl)
+        self._store.move_to_end(key)
+
+        if self.max_size is not None:
+            while len(self._store) > self.max_size:
+                self._store.popitem(last=False)
+
+    async def version(self) -> str:
+        """See `BaseCache.version()`."""
+        return str(self._version)
+
+    async def set_if_version(self, key: str, value: bool, ttl: int, version: str) -> bool:
+        """See `BaseCache.set_if_version()`."""
+        async with self._lock:
+            if str(self._version) != version:
+                return False
+            self._put(key, value, ttl)
+            return True
 
     async def delete(self, key: str) -> None:
         """
@@ -117,6 +131,7 @@ class InMemoryCache(BaseCache):
             key (str): Cache key.
         """
         async with self._lock:
+            self._version += 1
             self._store.pop(key, None)
 
     async def clear(self) -> None:
@@ -124,6 +139,7 @@ class InMemoryCache(BaseCache):
         Clear all cache entries.
         """
         async with self._lock:
+            self._version += 1
             self._store.clear()
 
     async def delete_by_prefix(self, prefix: str) -> int:
@@ -133,6 +149,7 @@ class InMemoryCache(BaseCache):
         `AuthzEngine.invalidate_identity()` works with either backend.
         """
         async with self._lock:
+            self._version += 1
             doomed = [k for k in self._store if k.startswith(prefix)]
             for key in doomed:
                 del self._store[key]

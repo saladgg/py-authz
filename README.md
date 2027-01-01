@@ -463,6 +463,11 @@ while True:
     await asyncio.sleep(10)
 ```
 
+A change to a user drops that user's entries. Any other change (a group's
+members, a document's parent folder) drops all of them, since it can affect
+anyone. If your principals aren't `user:` or `service_account:`, pass
+`AuthzEngine(principal_types=["employee", ...])` to keep the first rule for them.
+
 ---
 
 ## More Queries
