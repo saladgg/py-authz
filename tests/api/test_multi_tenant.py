@@ -706,3 +706,31 @@ async def test_engine_options_reach_every_tenant():
         assert not engine._is_principal("user:1")
     # They share the cache, so they agree on whether it's down.
     assert engines[0]._cache_breaker is engines[1]._cache_breaker
+
+
+@pytest.mark.asyncio
+async def test_a_slow_tenant_does_not_hold_up_the_others():
+    """One lock for every tenant used to resolve cold ones one by one."""
+    release = asyncio.Event()
+
+    class SlowForOne(FakeResolver):
+        async def resolve(self, tenant_id):
+            if tenant_id == "slow":
+                await release.wait()
+            return await super().resolve(tenant_id)
+
+    mt = MultiTenantAuthz(
+        api_url="http://fake", tenant_resolver=SlowForOne({"slow": "s1", "quick": "s2"})
+    )
+    slow = asyncio.create_task(mt.for_tenant("slow"))
+    await asyncio.sleep(0)
+    await asyncio.wait_for(mt.for_tenant("quick"), 1)
+    assert not slow.done()
+    # Evicting it waits, so the old store can't be cached afterwards.
+    evicting = asyncio.create_task(mt.evict("slow"))
+    release.set()
+    await slow
+    assert await evicting is True
+    assert list(mt._cache) == ["quick"]
+    del slow, evicting
+    assert len(mt._resolution_locks) == 0

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 
 
 class BaseCache(ABC):
@@ -79,6 +80,20 @@ class BaseCache(ABC):
             - Use with caution in production environments.
         """
         raise NotImplementedError
+
+    # ------------------------------------------------------------------
+    # Optional: many keys at once, for `AuthzEngine.bulk_enforce()`.
+    # Override these if the backend can do it in one round trip.
+    # ------------------------------------------------------------------
+
+    async def get_many(self, keys: Sequence[str]) -> list[bool | None]:
+        """`get()` for each key, in order."""
+        return [await self.get(key) for key in keys]
+
+    async def set_many_if_version(self, values: Mapping[str, bool], ttl: int, version: str) -> bool:
+        """`set_if_version()` for several entries."""
+        stored = [await self.set_if_version(k, v, ttl, version) for k, v in values.items()]
+        return all(stored)
 
     # ------------------------------------------------------------------
     # Optional: refuse results that an invalidation has overtaken

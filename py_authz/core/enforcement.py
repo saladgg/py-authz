@@ -585,24 +585,72 @@ class AuthzEngine:
             )
             return None, False
 
+    async def _cache_get_many(self, cache_keys: list[str]) -> tuple[dict[str, bool], bool]:
+        """`_cache_get()` for several keys: the ones found, and whether the
+        cache answered."""
+        if not cache_keys:
+            return {}, True
+        get_many = getattr(self.cache, "get_many", None)
+        found: dict[str, bool] = {}
+        if get_many is None:
+            for key in cache_keys:
+                value, cache_ok = await self._cache_get(key)
+                if not cache_ok:
+                    return found, False
+                if value is not None:
+                    found[key] = value
+            return found, True
+        if not self._cache_breaker.allow():
+            return {}, False
+        try:
+            with start_span("py_authz.cache.get") as span:
+                values = await get_many(cache_keys)
+                found = {k: v for k, v in zip(cache_keys, values, strict=True) if v is not None}
+                span.set_attribute("py_authz.cache_hits", len(found))
+            self._cache_breaker.success()
+            return found, True
+        except Exception:
+            self._cache_failed()
+            logger.exception(
+                json.dumps(
+                    {
+                        "event": "cache_get_failed",
+                        "request_id": get_request_id(),
+                        "keys": len(cache_keys),
+                    }
+                )
+            )
+            return {}, False
+
     async def _cache_set(self, cache_key: str, allowed: bool, token: _CacheToken) -> None:
+        await self._cache_set_many({cache_key: allowed}, token)
+
+    async def _cache_set_many(self, decisions: dict[str, bool], token: _CacheToken) -> None:
         """Same fail-safe policy as `_cache_get` (DX2-4): a cache write
-        failure must never affect the decision just made. Skipped if
-        anything was invalidated since `token`: the decision may predate a
+        failure must never affect the decisions just made. Skipped if
+        anything was invalidated since `token`: a decision may predate a
         revoke, and caching it would undo the invalidation."""
         assert self.cache is not None  # noqa: S101 — callers check first
         if not token.writable or token.generation != self._generation:
             return
         if not self._cache_breaker.allow():
             return
+        set_many = getattr(self.cache, "set_many_if_version", None)
         try:
             with start_span("py_authz.cache.set"):
-                if token.version is None:
-                    await self.cache.set(cache_key, allowed, ttl=self.cache_ttl)
+                if token.version is not None and set_many is not None:
+                    await set_many(decisions, self.cache_ttl, token.version)
                 else:
-                    await self.cache.set_if_version(
-                        cache_key, allowed, self.cache_ttl, token.version
-                    )
+                    for key, allowed in decisions.items():
+                        # An invalidation during the previous write counts too.
+                        if token.generation != self._generation:
+                            break
+                        if token.version is None:
+                            await self.cache.set(key, allowed, ttl=self.cache_ttl)
+                        else:
+                            await self.cache.set_if_version(
+                                key, allowed, self.cache_ttl, token.version
+                            )
             self._cache_breaker.success()
         except Exception:
             self._cache_failed()
@@ -611,7 +659,7 @@ class AuthzEngine:
                     {
                         "event": "cache_set_failed",
                         "request_id": get_request_id(),
-                        "cache_key": cache_key,
+                        "keys": len(decisions),
                     }
                 )
             )
@@ -1138,26 +1186,33 @@ class AuthzEngine:
         """Settle `pending` via cache + `batch_check`. Returns the indexes
         still unsettled (all of them if the server lacks `/batch-check`)."""
         start = time.time()
-        misses: list[int] = []
-        cache_ok = True
+        # Identical requests share one cache entry and one check.
+        readable = {
+            i: self._scoped_cache_key(requests[i])
+            for i in pending
+            if self.cache and requests[i].reads_cache()
+        }
+        cached, cache_ok = await self._cache_get_many(list(dict.fromkeys(readable.values())))
+        groups: dict[str | int, list[int]] = {}
         for index in pending:
             request = requests[index]
-            if self.cache and cache_ok and request.reads_cache():
-                cached, cache_ok = await self._cache_get(self._scoped_cache_key(request))
-                if cached is not None:
-                    self._bulk_settle(
-                        results,
-                        index,
-                        request,
-                        cached,
-                        cache_hit=True,
-                        duration_ms=(time.time() - start) * 1000,
-                    )
-                    continue
-            misses.append(index)
-        if not misses:
+            hit = cached.get(readable.get(index, ""))
+            if hit is None:
+                key = self._scoped_cache_key(request) if request.is_cacheable() else index
+                groups.setdefault(key, []).append(index)
+                continue
+            self._bulk_settle(
+                results,
+                index,
+                request,
+                hit,
+                cache_hit=True,
+                duration_ms=(time.time() - start) * 1000,
+            )
+        if not groups:
             return []
         token = await self._cache_token(cache_ok) if self.cache else None
+        misses = [indexes[0] for indexes in groups.values()]
 
         checks = []
         for index in misses:
@@ -1175,7 +1230,11 @@ class AuthzEngine:
         # One consistency per request: the stronger one wins.
         strongest = (
             {"consistency": Consistency.HIGHER_CONSISTENCY}
-            if any(requests[i].consistency is Consistency.HIGHER_CONSISTENCY for i in misses)
+            if any(
+                requests[i].consistency is Consistency.HIGHER_CONSISTENCY
+                for indexes in groups.values()
+                for i in indexes
+            )
             else {}
         )
 
@@ -1190,19 +1249,23 @@ class AuthzEngine:
                 logger.warning(
                     json.dumps({"event": "batch_check_unsupported", "fallback": "check"})
                 )
-                return misses
+                return [i for indexes in groups.values() for i in indexes]
         except Exception as exc:
             outcomes = [exc] * len(misses)
 
         duration = (time.time() - start) * 1000 / len(misses)
-        for index, outcome in zip(misses, outcomes, strict=True):
-            request = requests[index]
+        fresh: dict[str, bool] = {}
+        for (key, indexes), outcome in zip(groups.items(), outcomes, strict=True):
             if isinstance(outcome, Exception):
-                results[index] = BulkAuthzResult(request, False, error=outcome)
+                for index in indexes:
+                    results[index] = BulkAuthzResult(requests[index], False, error=outcome)
                 continue
-            if token is not None and request.is_cacheable():
-                await self._cache_set(self._scoped_cache_key(request), outcome, token)
-            self._bulk_settle(
-                results, index, request, outcome, cache_hit=False, duration_ms=duration
-            )
+            if isinstance(key, str):
+                fresh[key] = outcome
+            for index in indexes:
+                self._bulk_settle(
+                    results, index, requests[index], outcome, cache_hit=False, duration_ms=duration
+                )
+        if token is not None and fresh:
+            await self._cache_set_many(fresh, token)
         return []

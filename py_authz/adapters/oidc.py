@@ -126,7 +126,7 @@ class OIDCJWTValidator:
         # after every cached key is invalidated by a rotation) each fire
         # their own `_fetch_jwks()` against the IdP instead of one caller
         # fetching and the rest reusing the result — a thundering herd.
-        # Mirrors `MultiTenantAuthz._resolution_lock`'s check-then-act
+        # Mirrors `MultiTenantAuthz.for_tenant()`'s check-then-act
         # double-checked-locking shape in `api.py`.
         self._jwks_lock = asyncio.Lock()
 

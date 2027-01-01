@@ -18,6 +18,14 @@ break or surprise an existing deployment. Newest first.
   `AuthzEngine(principal_types=...)` if yours have other types.
 - **The control plane answers 413 to bodies over 2 MiB.** Change it with
   `CONTROL_PLANE_MAX_BODY_BYTES`.
+- **On Redis Cluster, give `RedisCache` a hash tag as its prefix**, such as
+  `prefix="{py_authz}:"`. Its scripts and bulk reads use several keys at
+  once, and those must be in the same slot.
+- **`bulk_enforce()` sends identical requests in a batch to OpenFGA once**,
+  and reads and writes the cache in one round trip each. A custom cache can
+  do the same by overriding `get_many()` and `set_many_if_version()`.
+- **Starting a migration answers 409** while an unfinished one covers any of
+  the same tenants.
 - **The control plane limits requests** and answers 429 with `Retry-After`:
   1200 a minute per operator or service account, of which 60 may start
   heavy work (creating tenants, for example). Scripts that do more should

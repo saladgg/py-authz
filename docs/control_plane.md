@@ -528,6 +528,9 @@ change the variables at the top of `login/resources/css/py-authz.css` and
   A network over the last limit can't try more service-account secrets.
   Operators' tokens and secrets accepted recently keep working, because
   everyone using the panel shares its address.
+- **One migration per tenant at a time.** Starting another answers 409,
+  on every instance. If the API is killed during a migration, its next start
+  marks the job failed and lifts the block.
 - **Redis outages.** Limits and lockouts are then counted per API process
   until Redis is back; sign-in keeps working.
 - **Production deployment.** This doc is a local dev walkthrough. For

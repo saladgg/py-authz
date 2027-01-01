@@ -146,6 +146,7 @@ export interface paths {
          *     by the same concurrency `MigrationManager.dry_run_batch()` already
          *     uses — no need for the job machinery just to preview). Otherwise
          *     returns a `pending` job immediately; poll `GET /migrations/{job_id}`.
+         *     409 if an unfinished migration covers any of the same tenants.
          */
         post: operations["start_migration_api_v1_migrations_post"];
         delete?: never;

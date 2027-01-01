@@ -146,3 +146,23 @@ async def test_counter_always_expires():
     finally:
         await client.delete(counter._prefix + "a")
         await client.aclose()
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_many_keys_in_one_round_trip():
+    cache = RedisCache(REDIS_URL, prefix=f"py_authz_test_{uuid.uuid4().hex}:")
+    try:
+        values = {f"k{i}": i % 2 == 0 for i in range(501)}
+        version = await cache.version()
+        assert await cache.set_many_if_version(values, 60, version) is True
+        assert await cache.get_many([*values, "missing"]) == [*values.values(), None]
+        assert 0 < await cache._client.ttl(cache._key("k500")) <= 60
+
+        await cache.delete("k0")
+        assert await cache.set_many_if_version({"k0": True}, 60, version) is False
+        assert await cache.get("k0") is None
+    finally:
+        await cache.clear()
+        await cache._client.delete(cache._version_key)
+        await cache.close()

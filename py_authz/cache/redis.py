@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from os.path import commonprefix
 
 from py_authz.cache.base import BaseCache
@@ -120,16 +120,29 @@ class RedisCache(BaseCache):
 
     async def set_if_version(self, key: str, value: bool, ttl: int, version: str) -> bool:
         """See `BaseCache.set_if_version()`."""
-        stored = await self._client.eval(
-            _SET_IF_VERSION,
-            2,
-            self._version_key,
-            self._key(key),
-            version,
-            "1" if value else "0",
-            ttl,
-        )
-        return bool(stored)
+        return await self.set_many_if_version({key: value}, ttl, version)
+
+    async def get_many(self, keys: Sequence[str]) -> list[bool | None]:
+        values: list[bool | None] = []
+        for chunk in _chunks([self._key(key) for key in keys]):
+            found = await self._client.mget(chunk)
+            values += [None if v is None else v.decode() == "1" for v in found]
+        return values
+
+    async def set_many_if_version(self, values: Mapping[str, bool], ttl: int, version: str) -> bool:
+        for chunk in _chunks(list(values.items())):
+            stored = await self._client.eval(
+                _SET_IF_VERSION,
+                1 + len(chunk),
+                self._version_key,
+                *(self._key(key) for key, _ in chunk),
+                version,
+                ttl,
+                *("1" if value else "0" for _, value in chunk),
+            )
+            if not stored:
+                return False
+        return True
 
     async def _bump_version(self) -> None:
         """Always *before* deleting: a stale result is then either written
@@ -260,6 +273,14 @@ class RedisCache(BaseCache):
 
 _SCAN_COUNT = 1000
 _DELETE_BATCH = 500
+#: Keys read or written in one command: Redis serves nobody else meanwhile.
+_BATCH = 500
+
+
+def _chunks[T](items: list[T]) -> Iterator[list[T]]:
+    for start in range(0, len(items), _BATCH):
+        yield items[start : start + _BATCH]
+
 
 #: Seconds a version outlives its invalidation. It only has to outlast
 #: the slowest check that was in flight at the time.
@@ -269,7 +290,9 @@ _SET_IF_VERSION = """
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then
     return 0
 end
-redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3])
+for i = 2, #KEYS do
+    redis.call('set', KEYS[i], ARGV[i + 1], 'EX', ARGV[2])
+end
 return 1
 """
 

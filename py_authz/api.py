@@ -6,6 +6,7 @@ import warnings
 from collections import OrderedDict
 from collections.abc import Collection
 from typing import cast
+from weakref import WeakValueDictionary
 
 from py_authz.cache.retry import invalidate_or_retry
 from py_authz.clients.openfga import OpenFGAClient, OpenFGAConnection
@@ -833,7 +834,9 @@ class MultiTenantAuthz:
         # sequence in `for_tenant()` (see ARCH2-9). One lock for the whole
         # cache (not per tenant) keeps SEC2-3's size bound meaningful;
         # cache hits never take it.
-        self._resolution_lock = asyncio.Lock()
+        #: One lock per tenant being resolved, gone once nobody holds it.
+        #: One lock for all of them made a cold tenant wait for every other.
+        self._resolution_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def aclose(self) -> None:
         """
@@ -866,13 +869,19 @@ class MultiTenantAuthz:
         Returns:
             bool: whether an entry was cached.
         """
-        async with self._resolution_lock:
+        async with self._resolution_lock(tenant_id):
             authz = self._cache.pop(tenant_id, None)
             self._pinned_at.pop(tenant_id, None)
         if authz is None:
             return False
         await authz.aclose()
         return True
+
+    def _resolution_lock(self, tenant_id: str) -> asyncio.Lock:
+        lock = self._resolution_locks.get(tenant_id)
+        if lock is None:
+            lock = self._resolution_locks[tenant_id] = asyncio.Lock()
+        return lock
 
     async def for_tenant(self, tenant_id: str):
         authz = self._cache.get(tenant_id)
@@ -881,7 +890,7 @@ class MultiTenantAuthz:
             await self._maybe_refresh_pin(tenant_id, authz)
             return authz
 
-        async with self._resolution_lock:
+        async with self._resolution_lock(tenant_id):
             # Re-check: another concurrent call may have finished
             # resolving this exact tenant while we were waiting for the
             # lock (see ARCH2-9).

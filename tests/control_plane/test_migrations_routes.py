@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 from py_authz.control_plane.errors import authz_error_handler
-from py_authz.control_plane.jobs import PENDING, SUCCEEDED, Job, JobRunner
+from py_authz.control_plane.jobs import PENDING, SUCCEEDED, Job, JobConflict, JobRunner
 from py_authz.control_plane.rbac_model import SYSTEM_OBJECT_ID, System
 from py_authz.control_plane.routes import migrations as migrations_routes
 from py_authz.core.exceptions import AuthzError
@@ -34,7 +34,10 @@ class FakeJobStore:
         self.jobs: dict[str, Job] = {}
         self._counter = 0
 
-    async def create(self, *, kind, params, initiated_by):
+    async def create(self, *, kind, params, initiated_by, conflicts=None):
+        for other in self.jobs.values():
+            if other.status in (PENDING, "running") and conflicts and conflicts(other):
+                raise JobConflict(other)
         self._counter += 1
         job = Job(
             id=f"job-{self._counter}",
@@ -355,3 +358,32 @@ async def test_other_job_kinds_are_not_served(client, rbac_authz, job_store):
     job = await job_store.create(kind="onboard", params={}, initiated_by="user:x")
 
     assert client.get(f"/api/v1/migrations/{job.id}", headers=bearer()).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_overlapping_migrations_are_refused(
+    client, rbac_authz, tenant_store, job_store, migration_manager
+):
+    await rbac_authz.grant(Identity(id="user:alice"), "operator", System(id=SYSTEM_OBJECT_ID))
+    await tenant_store.set("acme", "s1")
+    await tenant_store.set("globex", "s2")
+    running = await job_store.create(
+        kind="migrate",
+        params={"tenant_ids": ["acme"], "all_tenants": False},
+        initiated_by=None,
+        conflicts=lambda _: False,
+    )
+
+    def start(**body):
+        return client.post("/api/v1/migrations", json=body, headers=bearer())
+
+    refused = start(all_tenants=True)
+    assert refused.status_code == 409
+    assert running.id in refused.json()["detail"]
+    assert start(tenant_ids=["acme"]).status_code == 409
+    assert migration_manager.migrate_calls == []
+
+    assert start(tenant_ids=["globex"]).status_code == 200
+    assert start(all_tenants=True, dry_run=True).status_code == 200
+    await job_store.mark_finished(running.id, status=SUCCEEDED, result={})
+    assert start(tenant_ids=["acme"]).status_code == 200

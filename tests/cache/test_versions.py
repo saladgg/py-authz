@@ -54,3 +54,17 @@ async def test_versions_are_optional_for_custom_caches():
 async def test_redis_refuses_an_empty_prefix(prefixes):
     with pytest.raises(ValueError, match="non-empty"):
         await RedisCache(client=FakeRedis()).delete_by_prefixes(prefixes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [InMemoryCache, lambda: RedisCache(client=FakeRedis())])
+async def test_many_keys_at_once(make):
+    cache = make()
+    values = {f"k{i}": i % 2 == 0 for i in range(501)}  # more than one Redis batch
+    version = await cache.version()
+    assert await cache.set_many_if_version(values, 60, version) is True
+    assert await cache.get_many(["k1", "missing", "k500"]) == [False, None, True]
+
+    await cache.delete("k0")
+    assert await cache.set_many_if_version({"k0": True}, 60, version) is False
+    assert await cache.get("k0") is None
