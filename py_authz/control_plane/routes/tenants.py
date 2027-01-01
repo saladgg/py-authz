@@ -11,6 +11,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Query
 
+from py_authz.cache.retry import invalidate_or_retry
 from py_authz.control_plane.auth import (
     CurrentPrincipal,
     require_system_role,
@@ -31,6 +32,7 @@ from py_authz.control_plane.responses import TenantDeprovisionOut, TenantList, T
 from py_authz.control_plane.role_grants import delete_object_role_grants
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, TenantCreateRequest
 from py_authz.control_plane.scopes import Scope
+from py_authz.control_plane.throttle import expensive
 from py_authz.core.exceptions import AuthzError, TenantNotFoundError
 from py_authz.core.types import Resource
 
@@ -46,6 +48,7 @@ _require_deprovision = require_tenant_admin_or_system_owner(scope=Scope.TENANTS_
 
 
 @router.post("", response_model=TenantOut)
+@expensive
 async def create_tenant(
     body: TenantCreateRequest,
     principal: CurrentPrincipal = Depends(_require_operator),
@@ -110,6 +113,7 @@ async def get_tenant(tenant_id: str, tenant_store=Depends(get_tenant_store)) -> 
     response_model=TenantOut,
     dependencies=[Depends(_require_tenant_admin)],
 )
+@expensive
 async def provision_tenant(
     tenant_id: str,
     tenant_manager=Depends(get_tenant_manager),
@@ -123,6 +127,7 @@ async def provision_tenant(
 
 
 @router.delete("/{tenant_id}", response_model=TenantDeprovisionOut)
+@expensive
 async def deprovision_tenant(
     tenant_id: str,
     principal: CurrentPrincipal = Depends(_require_deprovision),
@@ -162,10 +167,19 @@ async def deprovision_tenant(
     )
     await multi_tenant_authz.evict(tenant_id)
     cache_deleted = 0
-    if store_id and redis_cache is not None:
+
+    async def purge() -> None:
+        nonlocal cache_deleted
         cache_deleted = await redis_cache.delete_by_prefix(f"{store_id}:")
 
+    purged = not store_id or redis_cache is None or await invalidate_or_retry(purge)
+
     removed, warnings = await _clean_up_keycloak(keycloak, tenant_id, principal)
+    if not purged:
+        warnings.append(
+            "This tenant's cached decisions couldn't be cleared. That's being retried; "
+            "if it keeps failing, they expire on their own."
+        )
     return {
         "status": "deprovisioned",
         "tenant_id": tenant_id,

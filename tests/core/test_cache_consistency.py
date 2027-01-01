@@ -6,12 +6,13 @@ import asyncio
 import pytest
 
 from py_authz.api import Authz
+from py_authz.cache import retry
 from py_authz.cache.memory import InMemoryCache
 from py_authz.cache.redis import RedisCache
-from py_authz.core import enforcement
 from py_authz.core.enforcement import AuthzEngine
 from py_authz.core.metrics import Metrics
 from py_authz.core.types import Consistency, Identity, Resource
+from py_authz.utils.breaker import CircuitBreaker
 from tests.fake_redis import FakeRedis
 
 ALICE = Identity(id="user:alice")
@@ -216,12 +217,12 @@ class RecordingAuditLogger:
 
 @pytest.fixture
 def quick_retries(monkeypatch):
-    real = enforcement.retry_async
+    real = retry.retry_async
 
     async def quick(func, **kwargs):
         return await real(func, **{**kwargs, "base_delay": 0.001})
 
-    monkeypatch.setattr(enforcement, "retry_async", quick)
+    monkeypatch.setattr(retry, "retry_async", quick)
 
 
 @pytest.mark.asyncio
@@ -249,10 +250,10 @@ async def test_a_failed_invalidation_is_retried(quick_retries):
     await authz.revoke(ALICE, "viewer", DOC)
     cache.down = False
 
-    await asyncio.gather(*engine._invalidation_retries)
+    await asyncio.gather(*retry._retries)
 
     assert await _check(authz) is False
-    assert not engine._invalidation_retries
+    assert not retry._retries
 
 
 @pytest.mark.asyncio
@@ -261,12 +262,12 @@ async def test_retries_give_up_and_are_bounded(quick_retries, monkeypatch, caplo
     engine = AuthzEngine(SlowFGA(), cache=cache)
     authz = Authz(engine)
     await authz.revoke(ALICE, "viewer", DOC)
-    await asyncio.gather(*engine._invalidation_retries)
+    await asyncio.gather(*retry._retries)
     assert "cache_invalidation_gave_up" in caplog.text
 
-    monkeypatch.setattr(enforcement, "_MAX_INVALIDATION_RETRIES", 0)
+    monkeypatch.setattr(retry, "MAX_RETRIES_IN_FLIGHT", 0)
     await authz.revoke(ALICE, "viewer", DOC)
-    assert not engine._invalidation_retries
+    assert not retry._retries
 
 
 @pytest.mark.asyncio
@@ -291,3 +292,85 @@ async def test_a_version_that_cannot_be_read_only_skips_caching():
     assert await _fresh_check(authz) is True
     assert cache.calls == ["version"]
     assert not cache._store
+
+
+@pytest.mark.asyncio
+async def test_a_cache_that_keeps_failing_is_left_alone_then_retried():
+    clock = [0.0]
+    cache, metrics = FlakyCache(), Metrics()
+    breaker = CircuitBreaker(threshold=3, cooldown=5, clock=lambda: clock[0])
+    authz = Authz(AuthzEngine(SlowFGA(VIEWER), cache=cache, metrics=metrics, cache_breaker=breaker))
+    for _ in range(10):
+        assert await _check(authz) is True
+    assert cache.calls == ["get"] * 3
+    assert metrics.counters["authz_cache_suspended_total"] == 1
+    assert await _fresh_check(authz) is True  # doesn't read, and doesn't try to store
+    assert cache.calls == ["get"] * 3
+
+    clock[0] = 5
+    assert await _check(authz) is True
+    assert await _check(authz) is True
+    assert cache.calls == ["get"] * 4  # one attempt, still down
+
+    clock[0] = 10
+    cache.down = False
+    assert await _check(authz) is True
+    assert cache._store  # back in use
+
+
+@pytest.mark.asyncio
+async def test_a_cache_suspended_during_a_check_is_not_written_to():
+    cache = FlakyCache()
+    cache.down = False
+    breaker = CircuitBreaker(threshold=1)
+    fga = SlowFGA(VIEWER)
+    authz = Authz(AuthzEngine(fga, cache=cache, cache_breaker=breaker))
+    fga.gate.clear()
+    checking = asyncio.create_task(_check(authz))
+    await fga.started.wait()
+    breaker.failure()
+    fga.gate.set()
+    assert await checking is True
+    assert not cache._store
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespace", [None, "s1"])
+async def test_many_principals_are_invalidated_in_one_scan(namespace):
+    redis = FakeRedis()
+    cache = RedisCache(client=redis)
+    fga = SlowFGA()
+    authz = Authz(
+        AuthzEngine(fga, cache=cache, cache_namespace=namespace, invalidate_identity_on_write=True)
+    )
+    carol = Identity(id="user:carol")
+    for user in (ALICE, BOB, carol):
+        await authz.can("viewer", user, DOC)
+
+    await authz.grant_many([(ALICE, "owner", DOC), (BOB, "owner", DOC)])
+
+    assert len(redis.scan_counts) == 1
+    assert await cache.count_keys() == 1  # carol's
+
+
+@pytest.mark.asyncio
+async def test_principals_are_invalidated_one_by_one_without_a_bulk_delete():
+    class PrefixCache(PlainCache):
+        async def delete_by_prefix(self, prefix):
+            for key in [k for k in self.data if k.startswith(prefix)]:
+                del self.data[key]
+
+    cache = PrefixCache()
+    authz = Authz(AuthzEngine(SlowFGA(), cache=cache, invalidate_identity_on_write=True))
+    await authz.can("viewer", ALICE, DOC)
+    await authz.can("viewer", BOB, DOC)
+    await authz.grant_many([(ALICE, "owner", DOC), (BOB, "owner", DOC)])
+    assert cache.data == {}
+
+
+@pytest.mark.asyncio
+async def test_a_cache_is_suspended_without_metrics_too(caplog):
+    authz = Authz(AuthzEngine(SlowFGA(VIEWER), cache=FlakyCache()))
+    for _ in range(5):
+        assert await _check(authz) is True
+    assert caplog.text.count("cache_suspended") == 1

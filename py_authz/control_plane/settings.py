@@ -101,6 +101,14 @@ class ControlPlaneSettings:
     service_account_rate_limit_max_attempts: int = 5
     service_account_rate_limit_lockout_seconds: int = 300
 
+    #: Requests a minute before a 429 (see `throttle.py`); 0 turns one off.
+    #: Failed sign-ins are counted per client network, the others per
+    #: operator or service account. "Expensive" routes start heavy work:
+    #: onboarding, migrations, model and tenant changes, cache clearing.
+    failed_sign_ins_per_minute: int = 60
+    requests_per_minute: int = 1200
+    expensive_requests_per_minute: int = 60
+
     # -- Postgres pool (REL3-14). One pool per replica, shared by every
     #    control-plane store and the audit writer. Each store used to open
     #    its own fixed-size pool, ~60 connections per replica at boot,
@@ -230,6 +238,13 @@ class ControlPlaneSettings:
             ),
             service_account_rate_limit_lockout_seconds=int(
                 os.environ.get("CONTROL_PLANE_SA_RATE_LIMIT_LOCKOUT_SECONDS", "300")
+            ),
+            failed_sign_ins_per_minute=int(
+                os.environ.get("CONTROL_PLANE_FAILED_SIGN_INS_PER_MINUTE", "60")
+            ),
+            requests_per_minute=int(os.environ.get("CONTROL_PLANE_REQUESTS_PER_MINUTE", "1200")),
+            expensive_requests_per_minute=int(
+                os.environ.get("CONTROL_PLANE_EXPENSIVE_REQUESTS_PER_MINUTE", "60")
             ),
             postgres_pool_min_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MIN_SIZE", "1")),
             postgres_pool_max_size=int(os.environ.get("CONTROL_PLANE_PG_POOL_MAX_SIZE", "10")),

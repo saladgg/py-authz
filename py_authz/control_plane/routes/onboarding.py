@@ -24,6 +24,7 @@ from py_authz.control_plane.schemas import (
     OnboardingPreviewRequest,
 )
 from py_authz.control_plane.scopes import Scope
+from py_authz.control_plane.throttle import expensive
 from py_authz.core.model_lifecycle import ModelLifecycle
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
@@ -56,6 +57,7 @@ async def download_template(
 
 
 @router.post("/preview", response_model=OnboardingPreviewOut)
+@expensive
 async def preview(
     body: OnboardingPreviewRequest,
     principal: CurrentPrincipal = Depends(_require_operator),
@@ -79,6 +81,7 @@ async def preview(
 
 
 @router.post("/apply", response_model=JobOut)
+@expensive
 async def apply(
     body: OnboardingApplyRequest,
     principal: CurrentPrincipal = Depends(_require_operator),

@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from py_authz.cache.retry import invalidate_or_retry
 from py_authz.core.model_diff import ModelDiffer
 from py_authz.modeling.generator import generate_model
 from py_authz.validation.base import ModelValidator
@@ -189,4 +190,6 @@ class ModelLifecycle:
         # Decisions cached under the old model may no longer hold.
         delete_by_prefix = getattr(self.cache, "delete_by_prefix", None)
         if store_id and delete_by_prefix is not None:
-            await delete_by_prefix(f"{store_id}:")
+            # The model is live already; syncing again would find nothing
+            # to do and never purge.
+            await invalidate_or_retry(lambda: delete_by_prefix(f"{store_id}:"))

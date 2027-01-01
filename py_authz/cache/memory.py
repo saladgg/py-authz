@@ -1,7 +1,7 @@
 import asyncio
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 from .base import BaseCache
 
@@ -148,9 +148,13 @@ class InMemoryCache(BaseCache):
         contract as `RedisCache.delete_by_prefix`, so
         `AuthzEngine.invalidate_identity()` works with either backend.
         """
+        return await self.delete_by_prefixes([prefix])
+
+    async def delete_by_prefixes(self, prefixes: Collection[str]) -> int:
+        """`delete_by_prefix()` for several prefixes in one pass."""
         async with self._lock:
             self._version += 1
-            doomed = [k for k in self._store if k.startswith(prefix)]
+            doomed = [k for k in self._store if k.startswith(tuple(prefixes))]
             for key in doomed:
                 del self._store[key]
             return len(doomed)

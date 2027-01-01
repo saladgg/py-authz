@@ -45,6 +45,7 @@ def redis_glob_to_regex(pattern: str) -> re.Pattern:
 class FakeRedis:
     def __init__(self):
         self.store: dict[str, bytes] = {}
+        self.ttls: dict[str, int] = {}
         self.scan_counts: list[int | None] = []
 
     async def get(self, key):
@@ -54,8 +55,14 @@ class FakeRedis:
         self.store[key] = value.encode() if isinstance(value, str) else value
 
     async def eval(self, script, numkeys, *args):
-        """Only `RedisCache`'s compare-and-set (the real script runs in
+        """Stand-ins for this library's two scripts (the real ones run in
         `tests/live/test_redis_storage_live.py`)."""
+        if numkeys == 1:  # rate_limit.COUNT_IN_WINDOW
+            key, window = args
+            count = int(self.store.get(key, b"0")) + 1
+            self.store[key] = str(count).encode()
+            self.ttls.setdefault(key, window)
+            return [count, self.ttls[key]]
         version_key, key, version, value, _ttl = args
         if self.store.get(version_key, b"").decode() != version:
             return 0

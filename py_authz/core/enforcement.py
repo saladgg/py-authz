@@ -3,7 +3,7 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Collection
 from datetime import datetime
 from typing import NamedTuple
 
@@ -28,11 +28,7 @@ from py_authz.core.types import (
     ContextualTuple,
     Identity,
 )
-from py_authz.utils.retry import retry_async
-
-#: Invalidations being retried at once, at most (see
-#: `AuthzEngine.invalidate_after_write()`).
-_MAX_INVALIDATION_RETRIES = 100
+from py_authz.utils.breaker import CircuitBreaker
 
 
 class _CacheToken(NamedTuple):
@@ -71,6 +67,7 @@ class AuthzEngine:
         cache_ttl: int = 60,
         invalidate_identity_on_write: bool = False,
         principal_types: Collection[str] = ("user", "service_account"),
+        cache_breaker: CircuitBreaker | None = None,
     ):
         """
         Initialize the authorization engine.
@@ -158,6 +155,11 @@ class AuthzEngine:
                 anyone's access, so bulk invalidation purges the whole
                 namespace for it. Add your own types if your principals
                 aren't `user:`/`service_account:`.
+
+            cache_breaker (Optional[CircuitBreaker]):
+                Decides when to stop trying a failing cache (by default
+                after 3 failures in a row, then once every 5 seconds).
+                Share one between engines that share a cache.
         """
         self.fga_client = fga_client
         self.tenant_id = tenant_id
@@ -165,6 +167,7 @@ class AuthzEngine:
         self.invalidate_identity_on_write = invalidate_identity_on_write
         self.principal_types = frozenset(principal_types)
         self.cache = cache
+        self._cache_breaker = cache_breaker or CircuitBreaker()
         self.raise_on_denied = raise_on_denied
         self.audit_logger = audit_logger
         self.metrics = metrics
@@ -181,7 +184,6 @@ class AuthzEngine:
         self._inflight_checks: dict[tuple[str, _CacheToken], asyncio.Task[bool]] = {}
         #: Goes up on every invalidation made through this engine.
         self._generation = 0
-        self._invalidation_retries: set[asyncio.Task] = set()
         #: Flipped off the first time the server answers 404 to
         #: `/batch-check` (OpenFGA < 1.8); `bulk_enforce` then fans out.
         self._batch_check_supported = True
@@ -254,50 +256,24 @@ class AuthzEngine:
         or another object (`folder:x`), since those can change anyone's
         access. See `principal_types` in `__init__`.
         """
-        if all(self._is_principal(subject) for subject in subjects):
-            for subject in subjects:
-                await self.invalidate_identity(subject)
-        else:
+        if not all(self._is_principal(subject) for subject in subjects):
             await self.purge_cache()
+            return
+        delete_by_prefixes = getattr(self.cache, "delete_by_prefixes", None)
+        if len(subjects) > 1 and delete_by_prefixes is not None:
+            # One pass over the keys, however many subjects there are.
+            self._generation += 1
+            namespace = f"{self.cache_namespace}:" if self.cache_namespace else ""
+            await delete_by_prefixes(
+                [namespace + AuthzRequest.identity_prefix(s) for s in subjects]
+            )
+            return
+        for subject in subjects:
+            await self.invalidate_identity(subject)
 
     def _is_principal(self, subject: str) -> bool:
         type_name, _, subject_id = subject.partition(":")
         return type_name in self.principal_types and subject_id != "*" and "#" not in subject
-
-    async def invalidate_after_write(self, invalidate: Callable[[], Awaitable[None]]) -> None:
-        """
-        Run `invalidate` after a tuple write that already succeeded. A
-        failing cache must not make that write look failed, so the error
-        is logged and the invalidation retried in the background for
-        about 30 seconds. Until it succeeds (at worst until `cache_ttl`),
-        an old decision may still be served.
-        """
-        try:
-            await invalidate()
-            return
-        except Exception:
-            if self.metrics:
-                self.metrics.incr("authz_cache_invalidation_failed_total")
-            retrying = len(self._invalidation_retries) < _MAX_INVALIDATION_RETRIES
-            logger.exception(
-                json.dumps(
-                    {
-                        "event": "cache_invalidation_failed",
-                        "request_id": get_request_id(),
-                        "retrying": retrying,
-                    }
-                )
-            )
-        if retrying:
-            task = asyncio.ensure_future(self._retry_invalidation(invalidate))
-            self._invalidation_retries.add(task)
-            task.add_done_callback(self._invalidation_retries.discard)
-
-    async def _retry_invalidation(self, invalidate: Callable[[], Awaitable[None]]) -> None:
-        try:
-            await retry_async(invalidate, retryable=(Exception,), max_retries=5, base_delay=0.5)
-        except Exception:
-            logger.exception(json.dumps({"event": "cache_invalidation_gave_up"}))
 
     async def enforce(
         self,
@@ -556,13 +532,28 @@ class AuthzEngine:
         read_version = getattr(self.cache, "version", None)
         if read_version is None:
             return _CacheToken(generation, None)
+        if not self._cache_breaker.allow():
+            return _CacheToken(generation, None, writable=False)
         try:
-            return _CacheToken(generation, await read_version())
+            version = await read_version()
+            self._cache_breaker.success()
+            return _CacheToken(generation, version)
         except Exception:
+            self._cache_failed()
             logger.exception(
                 json.dumps({"event": "cache_version_failed", "request_id": get_request_id()})
             )
             return _CacheToken(generation, None, writable=False)
+
+    def _cache_failed(self) -> None:
+        if self._cache_breaker.failure():
+            if self.metrics:
+                self.metrics.incr("authz_cache_suspended_total")
+            logger.warning(
+                json.dumps(
+                    {"event": "cache_suspended", "retry_every_s": self._cache_breaker.cooldown}
+                )
+            )
 
     async def _cache_get(self, cache_key: str) -> tuple[bool | None, bool]:
         """Returns the cached decision, and whether the cache answered.
@@ -573,12 +564,16 @@ class AuthzEngine:
         failure class SEC-3/SEC-1 fixed for audit logging and Keycloak
         key rotation)."""
         assert self.cache is not None  # noqa: S101 — callers check first
+        if not self._cache_breaker.allow():
+            return None, False
         try:
             with start_span("py_authz.cache.get") as span:
                 value = await self.cache.get(cache_key)
                 span.set_attribute("py_authz.cache_hit", value is not None)
+                self._cache_breaker.success()
                 return value, True
         except Exception:
+            self._cache_failed()
             logger.exception(
                 json.dumps(
                     {
@@ -598,6 +593,8 @@ class AuthzEngine:
         assert self.cache is not None  # noqa: S101 — callers check first
         if not token.writable or token.generation != self._generation:
             return
+        if not self._cache_breaker.allow():
+            return
         try:
             with start_span("py_authz.cache.set"):
                 if token.version is None:
@@ -606,7 +603,9 @@ class AuthzEngine:
                     await self.cache.set_if_version(
                         cache_key, allowed, self.cache_ttl, token.version
                     )
+            self._cache_breaker.success()
         except Exception:
+            self._cache_failed()
             logger.exception(
                 json.dumps(
                     {

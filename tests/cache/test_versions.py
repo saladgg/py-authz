@@ -47,3 +47,10 @@ async def test_versions_are_optional_for_custom_caches():
     assert await cache.version() is None
     with pytest.raises(NotImplementedError):
         await cache.set_if_version("k", True, 60, "1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefixes", [[], ["a", ""]])
+async def test_redis_refuses_an_empty_prefix(prefixes):
+    with pytest.raises(ValueError, match="non-empty"):
+        await RedisCache(client=FakeRedis()).delete_by_prefixes(prefixes)

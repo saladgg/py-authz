@@ -14,8 +14,10 @@ import uuid
 import pytest
 
 from py_authz.cache.redis import RedisCache
+from py_authz.control_plane.throttle import RedisCounter
 from py_authz.storage.hybrid import HybridTenantStore
 from py_authz.storage.redis import RedisModelRegistry, RedisTenantStore
+from py_authz.utils.deps import redis_from_url
 
 from .conftest import REDIS_URL, requires_redis
 
@@ -106,3 +108,41 @@ async def test_cache_refuses_a_result_overtaken_by_an_invalidation():
         await cache._client.delete(f"version:{prefix}")
         await cache.close()
         await replica.close()
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_bulk_delete_by_several_prefixes():
+    cache = RedisCache(REDIS_URL, prefix=f"py_authz_test_{uuid.uuid4().hex}:")
+    try:
+        for key in ("s1:a|1", "s1:b|1", "s1:c|1", "s2:a|1"):
+            await cache.set(key, True)
+        assert await cache.delete_by_prefixes(["s1:a|", "s1:b|"]) == 2
+        assert await cache.get("s1:c|1") is True
+        assert await cache.get("s2:a|1") is True
+    finally:
+        await cache.clear()
+        await cache._client.delete(cache._version_key)
+        await cache.close()
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_counter_always_expires():
+    """Counting and expiry are one step, and a counter that an older
+    version left without an expiry gets one."""
+    client = redis_from_url(REDIS_URL)
+    counter = RedisCounter(client, prefix=f"py_authz_test_{uuid.uuid4().hex}:")
+    try:
+        assert await counter.hit("a") == (1, 60)
+        count, left = await counter.hit("a")
+        assert count == 2
+        assert 0 < left <= 60
+        assert (await counter.peek("a"))[0] == 2
+
+        await client.persist(counter._prefix + "a")
+        assert await counter.hit("a") == (3, 60)
+        assert 0 < await client.ttl(counter._prefix + "a") <= 60
+    finally:
+        await client.delete(counter._prefix + "a")
+        await client.aclose()

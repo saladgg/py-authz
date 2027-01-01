@@ -1,4 +1,6 @@
 import uuid
+from collections.abc import Collection
+from os.path import commonprefix
 
 from py_authz.cache.base import BaseCache
 from py_authz.utils.deps import REDIS_CLIENT_DEFAULTS, require_redis
@@ -228,7 +230,15 @@ class RedisCache(BaseCache):
             raise ValueError("key_prefix must be non-empty — use clear() to delete everything")
         return await self._delete_matching(f"{_glob_escape(self._prefix + key_prefix)}*")
 
-    async def _delete_matching(self, pattern: str) -> int:
+    async def delete_by_prefixes(self, key_prefixes: Collection[str]) -> int:
+        """`delete_by_prefix()` for several prefixes, in one scan rather
+        than one each: a scan visits every key in the Redis database."""
+        if not key_prefixes or not all(key_prefixes):
+            raise ValueError("key_prefixes must be non-empty — use clear() to delete everything")
+        full = tuple(self._prefix + p for p in key_prefixes)
+        return await self._delete_matching(f"{_glob_escape(commonprefix(full))}*", full)
+
+    async def _delete_matching(self, pattern: str, prefixes: tuple[str, ...] = ()) -> int:
         """`SCAN` with a large `COUNT` and `UNLINK` in batches (REL3-18) —
         previously one `DELETE` round trip per key on a `COUNT 10` scan,
         i.e. ~100k SCANs and up to 1M round trips for 1M keys."""
@@ -236,6 +246,9 @@ class RedisCache(BaseCache):
         deleted = 0
         batch: list = []
         async for key in self._client.scan_iter(match=pattern, count=_SCAN_COUNT):
+            text = key.decode() if isinstance(key, bytes) else key
+            if prefixes and not text.startswith(prefixes):
+                continue
             batch.append(key)
             if len(batch) >= _DELETE_BATCH:
                 deleted += await self._client.unlink(*batch)

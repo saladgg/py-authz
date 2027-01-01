@@ -26,6 +26,7 @@ from py_authz.control_plane.responses import (
 )
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, ModelRollbackRequest
 from py_authz.control_plane.scopes import Scope
+from py_authz.control_plane.throttle import expensive
 from py_authz.core.exceptions import InvalidAuthzRequest, TenantNotFoundError
 from py_authz.core.model_lifecycle import ModelLifecycle
 
@@ -61,6 +62,7 @@ async def get_current_model(lifecycle: ModelLifecycle = Depends(get_model_lifecy
 
 
 @router.post("/models/sync", response_model=ModelSyncOut | ModelDryRunOut)
+@expensive
 async def sync_model(
     tenant_id: str,
     dry_run: bool = False,
@@ -105,6 +107,7 @@ async def model_history(
 
 
 @router.post("/tenants/{tenant_id}/models/rollback", response_model=ModelRollbackOut)
+@expensive
 async def rollback_model(
     tenant_id: str,
     body: ModelRollbackRequest,

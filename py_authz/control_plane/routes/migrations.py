@@ -20,6 +20,7 @@ from py_authz.control_plane.jobs import JobRunner, JobStore
 from py_authz.control_plane.responses import JobList, JobOut, MigrationDryRunOut
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, MigrationRequest
 from py_authz.control_plane.scopes import Scope
+from py_authz.control_plane.throttle import expensive
 from py_authz.core.exceptions import InvalidAuthzRequest
 from py_authz.core.migrations_manager import MigrationManager
 
@@ -46,6 +47,7 @@ async def _resolve_tenant_ids(body: MigrationRequest, tenant_store) -> list[str]
 @router.post(
     "", response_model=JobOut | MigrationDryRunOut, dependencies=[Depends(_require_operator)]
 )
+@expensive
 async def start_migration(
     body: MigrationRequest,
     principal: CurrentPrincipal = Depends(_require_operator),

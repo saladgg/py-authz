@@ -687,3 +687,22 @@ async def test_pin_refresh_disabled_reads_the_pin_only_on_resolution():
 
     await mt.evict("t1")
     assert (await mt.for_tenant("t1"))._engine.fga_client.model_id == "model-2"
+
+
+@pytest.mark.asyncio
+async def test_engine_options_reach_every_tenant():
+    mt = MultiTenantAuthz(
+        api_url="http://fake",
+        tenant_resolver=FakeResolver({"t1": "s1", "t2": "s2"}),
+        cache_ttl=5,
+        invalidate_identity_on_write=True,
+        principal_types=("staff",),
+    )
+    engines = [(await mt.for_tenant(t))._engine for t in ("t1", "t2")]
+    for engine in engines:
+        assert engine.cache_ttl == 5
+        assert engine.invalidate_identity_on_write is True
+        assert engine._is_principal("staff:1")
+        assert not engine._is_principal("user:1")
+    # They share the cache, so they agree on whether it's down.
+    assert engines[0]._cache_breaker is engines[1]._cache_breaker

@@ -35,7 +35,12 @@ from py_authz.control_plane.model_versions import ModelVersionStore
 from py_authz.control_plane.onboarding.planner import OnboardingPlanner
 from py_authz.control_plane.onboarding.provisioner import OnboardingProvisioner
 from py_authz.control_plane.operators import OperatorStore
-from py_authz.control_plane.rate_limit import InMemoryRateLimiter, RateLimitPolicy, RedisRateLimiter
+from py_authz.control_plane.rate_limit import (
+    FallbackRateLimiter,
+    InMemoryRateLimiter,
+    RateLimitPolicy,
+    RedisRateLimiter,
+)
 from py_authz.control_plane.routes import audit as audit_routes
 from py_authz.control_plane.routes import auth_routes
 from py_authz.control_plane.routes import cache as cache_routes
@@ -49,6 +54,13 @@ from py_authz.control_plane.routes import tenants as tenants_routes
 from py_authz.control_plane.routes import tuples as tuples_routes
 from py_authz.control_plane.service_accounts import ServiceAccountStore
 from py_authz.control_plane.settings import ControlPlaneSettings
+from py_authz.control_plane.throttle import (
+    FallbackCounter,
+    InMemoryCounter,
+    RedisCounter,
+    RequestLimits,
+    RequestThrottle,
+)
 from py_authz.core.enforcement import AuthzEngine
 from py_authz.core.exceptions import AuthzError, ConfigurationError
 from py_authz.core.locks import InProcessLockManager, RedisLockManager
@@ -226,12 +238,22 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         max_failed_attempts=settings.service_account_rate_limit_max_attempts,
         lockout_seconds=settings.service_account_rate_limit_lockout_seconds,
     )
-    if app.state._redis_client is not None:
-        app.state.service_account_rate_limiter = RedisRateLimiter(
-            app.state._redis_client, rate_limit_policy
+    limiter, counter = InMemoryRateLimiter(rate_limit_policy), InMemoryCounter()
+    redis_client = app.state._redis_client
+    if redis_client is not None:
+        app.state.service_account_rate_limiter = FallbackRateLimiter(
+            RedisRateLimiter(redis_client, rate_limit_policy), limiter
         )
     else:
-        app.state.service_account_rate_limiter = InMemoryRateLimiter(rate_limit_policy)
+        app.state.service_account_rate_limiter = limiter
+    app.state.request_throttle = RequestThrottle(
+        FallbackCounter(RedisCounter(redis_client), counter) if redis_client else counter,
+        RequestLimits(
+            failed_sign_ins=settings.failed_sign_ins_per_minute,
+            requests=settings.requests_per_minute,
+            expensive=settings.expensive_requests_per_minute,
+        ),
+    )
 
     app.state.multi_tenant_authz = MultiTenantAuthz(
         connection=fga_connection,
@@ -245,6 +267,9 @@ async def _wire(app: FastAPI, settings: ControlPlaneSettings, stack: AsyncExitSt
         audit_logger=audit_logger,
         metrics=app.state.metrics,
         max_cached_tenants=settings.max_cached_tenants,
+        # A role revoked in the panel takes the roles it implied with it,
+        # instead of leaving them cached for up to a minute.
+        invalidate_identity_on_write=True,
     )
     # `Authz.aclose()` flushes each tenant engine's audit writes first.
     stack.push_async_callback(app.state.multi_tenant_authz.aclose)

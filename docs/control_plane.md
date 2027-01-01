@@ -516,6 +516,20 @@ change the variables at the top of `login/resources/css/py-authz.css` and
   reverse proxy, run uvicorn with `--proxy-headers
   --forwarded-allow-ips=<proxy>` so the lockout sees the real client
   address.
+- **Request limits.** Above these, the API answers 429 with a
+  `Retry-After` header. 0 turns a limit off.
+
+  | Variable | Default | Counts |
+  |---|---|---|
+  | `CONTROL_PLANE_REQUESTS_PER_MINUTE` | 1200 | requests per operator or service account |
+  | `CONTROL_PLANE_EXPENSIVE_REQUESTS_PER_MINUTE` | 60 | the same, for onboarding, migrations, model and tenant changes, and the cache screen |
+  | `CONTROL_PLANE_FAILED_SIGN_INS_PER_MINUTE` | 60 | failed sign-ins per client network |
+
+  A network over the last limit can't try more service-account secrets.
+  Operators' tokens and secrets accepted recently keep working, because
+  everyone using the panel shares its address.
+- **Redis outages.** Limits and lockouts are then counted per API process
+  until Redis is back; sign-in keeps working.
 - **Production deployment.** This doc is a local dev walkthrough. For
   anything beyond that: run behind TLS termination, don't reuse the dev
   Keycloak realm/credentials, and read `ControlPlaneSettings`'s own
@@ -526,6 +540,6 @@ change the variables at the top of `login/resources/css/py-authz.css` and
 - **Scaling to more than one control-plane API instance.** `JobRunner`
   (CP-7, backing the Migrations screen's job progress) and the default
   `InMemoryRateLimiter` (CP-16) are both single-process by design for
-  v1 — configure `CONTROL_PLANE_REDIS_URL` for the rate limiter to share
-  state across instances; a real job queue for `control_plane_jobs`
+  v1 — configure `CONTROL_PLANE_REDIS_URL` for the rate limiter and the
+  request limits to share state across instances; a real job queue for `control_plane_jobs`
   would be new work if that ever becomes the bottleneck.
