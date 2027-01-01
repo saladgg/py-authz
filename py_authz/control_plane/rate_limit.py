@@ -20,9 +20,27 @@ that SA locked out indefinitely. Keyed on both, a brute-force source only
 locks out itself.
 """
 
+import logging
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
+
+from py_authz.utils.breaker import CircuitBreaker
+
+logger = logging.getLogger("py_authz.control_plane.rate_limit")
+
+#: Count one event in a window that starts at the first. The count and its
+#: expiry are set in one step: as two commands, a crash in between left a
+#: counter that never expired. Checking the TTL repairs those, too.
+COUNT_IN_WINDOW = """
+local count = redis.call('incr', KEYS[1])
+local left = redis.call('ttl', KEYS[1])
+if left < 0 then
+    redis.call('expire', KEYS[1], ARGV[1])
+    left = tonumber(ARGV[1])
+end
+return {count, left}
+"""
 
 
 @dataclass(frozen=True)
@@ -104,8 +122,8 @@ class InMemoryRateLimiter:
 class RedisRateLimiter:
     """
     Shares lockout state across every control-plane API instance via
-    Redis. Two keys per tracked id: a counter (`INCR`, `EXPIRE`d to the
-    policy's window on first increment) and a lockout flag (set once the
+    Redis. Two keys per tracked id: a counter (`COUNT_IN_WINDOW`, over the
+    policy's window) and a lockout flag (set once the
     counter crosses the threshold, itself `EX`-expiring after
     `lockout_seconds` — no separate cleanup needed either way).
     """
@@ -132,17 +150,49 @@ class RedisRateLimiter:
 
     async def record_failure(self, key: str) -> None:
         failures_key = self._failures_key(key)
-        count = await self._client.incr(failures_key)
-        if count == 1:
-            # First failure in a fresh window — start the window's TTL.
-            # A raced concurrent first-failure could both see count==1
-            # (INCR is atomic per-call, but the EXPIRE isn't part of the
-            # same atomic op) and both call EXPIRE with the same TTL —
-            # harmless, since they'd set the same value either way.
-            await self._client.expire(failures_key, self.policy.lockout_seconds)
+        count, _ = await self._client.eval(
+            COUNT_IN_WINDOW, 1, failures_key, self.policy.lockout_seconds
+        )
 
         if count >= self.policy.max_failed_attempts:
             await self._client.set(self._locked_key(key), "1", ex=self.policy.lockout_seconds)
 
     async def record_success(self, key: str) -> None:
         await self._client.delete(self._failures_key(key), self._locked_key(key))
+
+
+class WithFallback:
+    """
+    Calls `primary` (on Redis), or `fallback` (in this process) while it
+    fails: a Redis outage must neither stop sign-in nor lift the limits.
+    """
+
+    def __init__(self, primary, fallback, *, breaker: CircuitBreaker | None = None):
+        self.primary = primary
+        self.fallback = fallback
+        self._breaker = breaker or CircuitBreaker()
+
+    async def _call(self, method: str, key: str) -> Any:
+        if self._breaker.allow():
+            try:
+                result = await getattr(self.primary, method)(key)
+            except Exception:
+                if self._breaker.failure():
+                    logger.exception("Redis is failing; limits are per replica until it's back")
+            else:
+                self._breaker.success()
+                return result
+        return await getattr(self.fallback, method)(key)
+
+
+class FallbackRateLimiter(WithFallback):
+    """`RedisRateLimiter`, or an in-process one while Redis is down."""
+
+    async def is_locked_out(self, key: str) -> bool:
+        return await self._call("is_locked_out", key)
+
+    async def record_failure(self, key: str) -> None:
+        await self._call("record_failure", key)
+
+    async def record_success(self, key: str) -> None:
+        await self._call("record_success", key)

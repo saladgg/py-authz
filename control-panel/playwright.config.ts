@@ -22,6 +22,8 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     baseURL,
+    // `make panel-e2e-watch`: slow enough to follow.
+    launchOptions: { slowMo: Number(process.env.SLOW_MO ?? 0) },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },

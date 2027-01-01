@@ -8,6 +8,9 @@ import jwt  # type: ignore[import-not-found]
 from py_authz.core.exceptions import AuthenticationError, IdentityProviderUnavailable
 from py_authz.core.types import Identity
 
+#: Seconds to wait after a failed JWKS fetch before trying again.
+_FAILED_FETCH_COOLDOWN = 5.0
+
 
 class OIDCJWTValidator:
     """
@@ -112,6 +115,10 @@ class OIDCJWTValidator:
         self._jwks: dict[str, Any] | None = None
         self._jwks_refresh_cooldown = jwks_refresh_cooldown
         self._last_refresh_at: float | None = None
+        #: After a failed fetch, don't ask again for a few seconds: requests
+        #: would otherwise queue behind one timeout each.
+        self._retry_fetch_at = 0.0
+        self._failure_cooldown = min(_FAILED_FETCH_COOLDOWN, jwks_refresh_cooldown)
 
         # Guards the cold-start (and post-key-rotation forced-refresh)
         # JWKS fetch: without it, N concurrent `validate()` calls that all
@@ -119,7 +126,7 @@ class OIDCJWTValidator:
         # after every cached key is invalidated by a rotation) each fire
         # their own `_fetch_jwks()` against the IdP instead of one caller
         # fetching and the rest reusing the result — a thundering herd.
-        # Mirrors `MultiTenantAuthz._resolution_lock`'s check-then-act
+        # Mirrors `MultiTenantAuthz.for_tenant()`'s check-then-act
         # double-checked-locking shape in `api.py`.
         self._jwks_lock = asyncio.Lock()
 
@@ -170,6 +177,18 @@ class OIDCJWTValidator:
                 cause=exc,
             ) from exc
 
+    async def _fetch_jwks_or_wait(self) -> dict[str, Any]:
+        """`_fetch_jwks()`, but fail at once if it failed moments ago."""
+        if time.monotonic() < self._retry_fetch_at:
+            raise IdentityProviderUnavailable(
+                f"Keys from {self.issuer} couldn't be fetched moments ago", service="oidc"
+            )
+        try:
+            return await self._fetch_jwks()
+        except IdentityProviderUnavailable:
+            self._retry_fetch_at = time.monotonic() + self._failure_cooldown
+            raise
+
     async def _get_jwks(self, *, force_refresh: bool = False) -> dict[str, Any]:
         """
         Return the cached JWKS, fetching it on first use.
@@ -198,7 +217,7 @@ class OIDCJWTValidator:
                 # fetch this one was about to make while we were waiting
                 # for the lock.
                 if self._jwks is None:
-                    self._jwks = await self._fetch_jwks()
+                    self._jwks = await self._fetch_jwks_or_wait()
                 return self._jwks
 
             now = time.monotonic()
@@ -208,7 +227,7 @@ class OIDCJWTValidator:
             )
 
             if self._jwks is None or cooldown_elapsed:
-                self._jwks = await self._fetch_jwks()
+                self._jwks = await self._fetch_jwks_or_wait()
                 self._last_refresh_at = now
 
             return self._jwks

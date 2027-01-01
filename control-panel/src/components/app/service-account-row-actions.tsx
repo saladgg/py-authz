@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { SecretRevealOnce } from "@/components/app/secret-reveal-once";
@@ -11,29 +10,29 @@ import { revokeServiceAccount, rotateServiceAccount } from "@/lib/actions";
 
 export function ServiceAccountRowActions({ id, name, revoked }: { id: string; name: string; revoked: boolean }) {
   const [newSecret, setNewSecret] = useState<string | null>(null);
-  const [rotating, setRotating] = useState(false);
 
   async function handleRotate() {
-    setRotating(true);
-    try {
-      const result = await rotateServiceAccount(id);
-      if (result.success) {
-        setNewSecret(result.data.secret);
-      } else {
-        toast.error(result.error);
-      }
-    } finally {
-      setRotating(false);
-    }
+    const result = await rotateServiceAccount(id);
+    if (result.success) setNewSecret(result.data.secret);
+    return result;
   }
+
+  // Both would be refused; the Status column says why there's nothing here.
+  if (revoked) return null;
 
   return (
     <div className="flex justify-end gap-2">
-      <Button variant="outline" size="sm" onClick={handleRotate} disabled={revoked || rotating}>
-        Rotate
-      </Button>
       <ConfirmDialog
-        triggerElement={<Button variant="destructive" size="sm" disabled={revoked} />}
+        triggerElement={<Button variant="outline" size="sm" />}
+        triggerLabel="Rotate secret"
+        title={`Rotate the secret of "${name}"?`}
+        description="You get a new secret, and the current one stops working immediately. Anything still using it is locked out until you update it."
+        confirmLabel="Rotate secret"
+        onConfirm={handleRotate}
+        successMessage="Secret rotated."
+      />
+      <ConfirmDialog
+        triggerElement={<Button variant="destructive-outline" size="sm" />}
         triggerLabel="Revoke"
         title={`Revoke "${name}"?`}
         description="Its secret is invalidated immediately — this cannot be undone."

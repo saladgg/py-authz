@@ -3,7 +3,9 @@ import inspect
 import json
 import logging
 import time
+from collections.abc import Collection
 from datetime import datetime
+from typing import NamedTuple
 
 import anyio
 
@@ -26,6 +28,17 @@ from py_authz.core.types import (
     ContextualTuple,
     Identity,
 )
+from py_authz.utils.breaker import CircuitBreaker
+
+
+class _CacheToken(NamedTuple):
+    """The cache's state when a check started. A result is cached only if
+    nothing has been invalidated since."""
+
+    generation: int
+    version: str | None
+    #: False when the cache is failing: don't try to store the result.
+    writable: bool = True
 
 
 class AuthzEngine:
@@ -53,6 +66,8 @@ class AuthzEngine:
         tenant_id: str | None = None,
         cache_ttl: int = 60,
         invalidate_identity_on_write: bool = False,
+        principal_types: Collection[str] = ("user", "service_account"),
+        cache_breaker: CircuitBreaker | None = None,
     ):
         """
         Initialize the authorization engine.
@@ -129,13 +144,30 @@ class AuthzEngine:
                 cache with `delete_by_prefix` (`InMemoryCache`,
                 `RedisCache`), and costs a keyspace scan per write on
                 Redis, so it's off by default. Other processes still see
-                stale entries until `cache_ttl` expires.
+                stale entries until `cache_ttl` expires. A write whose
+                subject isn't a principal (a group's members, a parent
+                folder) purges the whole namespace instead.
+
+            principal_types (Collection[str]):
+                Subject types that are only ever the one being checked.
+                A changed tuple whose subject has any other type (say
+                `folder:x` as the `parent` of a document) can change
+                anyone's access, so bulk invalidation purges the whole
+                namespace for it. Add your own types if your principals
+                aren't `user:`/`service_account:`.
+
+            cache_breaker (Optional[CircuitBreaker]):
+                Decides when to stop trying a failing cache (by default
+                after 3 failures in a row, then once every 5 seconds).
+                Share one between engines that share a cache.
         """
         self.fga_client = fga_client
         self.tenant_id = tenant_id
         self.cache_ttl = cache_ttl
         self.invalidate_identity_on_write = invalidate_identity_on_write
+        self.principal_types = frozenset(principal_types)
         self.cache = cache
+        self._cache_breaker = cache_breaker or CircuitBreaker()
         self.raise_on_denied = raise_on_denied
         self.audit_logger = audit_logger
         self.metrics = metrics
@@ -147,7 +179,11 @@ class AuthzEngine:
         #: *same* key share one OpenFGA round trip instead of each issuing
         #: their own (a "cache stampede" right after a flush/restart, or
         #: the instant a hot key's TTL expires — see REL2-6).
-        self._inflight_checks: dict[str, asyncio.Task[bool]] = {}
+        #: The token is part of the key, so a check made after an
+        #: invalidation never joins one that started before it.
+        self._inflight_checks: dict[tuple[str, _CacheToken], asyncio.Task[bool]] = {}
+        #: Goes up on every invalidation made through this engine.
+        self._generation = 0
         #: Flipped off the first time the server answers 404 to
         #: `/batch-check` (OpenFGA < 1.8); `bulk_enforce` then fans out.
         self._batch_check_supported = True
@@ -176,6 +212,7 @@ class AuthzEngine:
 
     async def invalidate(self, request: AuthzRequest):
         if self.cache:
+            self._generation += 1
             await self.cache.delete(self._scoped_cache_key(request))
 
     async def invalidate_identity(self, identity_id: str) -> None:
@@ -186,6 +223,7 @@ class AuthzEngine:
         """
         if not self.cache:
             return
+        self._generation += 1
         prefix = AuthzRequest.identity_prefix(identity_id)
         if self.cache_namespace:
             prefix = f"{self.cache_namespace}:{prefix}"
@@ -203,11 +241,39 @@ class AuthzEngine:
         """
         if not self.cache:
             return
+        self._generation += 1
         delete_by_prefix = getattr(self.cache, "delete_by_prefix", None)
         if self.cache_namespace and delete_by_prefix is not None:
             await delete_by_prefix(f"{self.cache_namespace}:")
         else:
             await self.cache.clear()
+
+    async def invalidate_subjects(self, subjects: Collection[str]) -> None:
+        """
+        Drop the decisions that changed tuples with these subjects can
+        affect: a principal's own entries, or the whole namespace if any
+        subject is a userset (`group:eng#member`), a wildcard (`user:*`)
+        or another object (`folder:x`), since those can change anyone's
+        access. See `principal_types` in `__init__`.
+        """
+        if not all(self._is_principal(subject) for subject in subjects):
+            await self.purge_cache()
+            return
+        delete_by_prefixes = getattr(self.cache, "delete_by_prefixes", None)
+        if len(subjects) > 1 and delete_by_prefixes is not None:
+            # One pass over the keys, however many subjects there are.
+            self._generation += 1
+            namespace = f"{self.cache_namespace}:" if self.cache_namespace else ""
+            await delete_by_prefixes(
+                [namespace + AuthzRequest.identity_prefix(s) for s in subjects]
+            )
+            return
+        for subject in subjects:
+            await self.invalidate_identity(subject)
+
+    def _is_principal(self, subject: str) -> bool:
+        type_name, _, subject_id = subject.partition(":")
+        return type_name in self.principal_types and subject_id != "*" and "#" not in subject
 
     async def enforce(
         self,
@@ -269,9 +335,10 @@ class AuthzEngine:
         # 1. Check cache (skipped when per-request state is present)
         # -------------------------------------------------
         cache_hit = False
+        cache_ok = True
 
         if self.cache and request.reads_cache():
-            cached = await self._cache_get(cache_key)
+            cached, cache_ok = await self._cache_get(cache_key)
 
             if cached is not None:
                 cache_hit = True
@@ -315,7 +382,9 @@ class AuthzEngine:
         contextual = (
             [t.to_fga() for t in request.contextual_tuples] if request.contextual_tuples else None
         )
-        allowed = await self._check_upstream(request, cache_key, cacheable, contextual)
+        allowed = await self._check_upstream(
+            request, cache_key, cacheable, contextual, cache_ok=cache_ok
+        )
         span.set_attribute("py_authz.cache_hit", False)
         span.set_attribute("py_authz.allowed", bool(allowed))
 
@@ -359,6 +428,8 @@ class AuthzEngine:
         cache_key: str,
         cacheable: bool,
         contextual: list[dict] | None,
+        *,
+        cache_ok: bool,
     ) -> bool:
         """
         Call OpenFGA and cache the result — but if another `enforce()`
@@ -380,10 +451,11 @@ class AuthzEngine:
                 context=request.context,
                 **self._consistency_kwargs(request),
             )
+        token = await self._cache_token(cache_ok)
         if not request.reads_cache():
             # HIGHER_CONSISTENCY (DX3-19): don't join an in-flight check
             # that may have started before the caller's write.
-            return await self._check_and_cache(request, cache_key, contextual)
+            return await self._check_and_cache(request, cache_key, contextual, token)
 
         # Every await on the shared task is shielded (REL3-1): the task is
         # shared by every coalesced caller, so cancelling one caller (a
@@ -393,12 +465,13 @@ class AuthzEngine:
         # `CancelledError` (a `BaseException`, so it escaped both
         # `except AuthzError` and the `fail_open` policy) out to every
         # unrelated request sharing the key.
-        existing = self._inflight_checks.get(cache_key)
+        inflight_key = (cache_key, token)
+        existing = self._inflight_checks.get(inflight_key)
         if existing is not None:
             return await asyncio.shield(existing)
 
-        task = asyncio.ensure_future(self._check_and_cache(request, cache_key, contextual))
-        self._inflight_checks[cache_key] = task
+        task = asyncio.ensure_future(self._check_and_cache(request, cache_key, contextual, token))
+        self._inflight_checks[inflight_key] = task
 
         def _forget(done: asyncio.Future) -> None:
             # The task removes its own entry when it finishes, not the
@@ -406,8 +479,8 @@ class AuthzEngine:
             # evict an entry that other callers are still coalescing on.
             # Only remove it if it's still the current one: a newer task
             # installed after this one finished must never be evicted.
-            if self._inflight_checks.get(cache_key) is done:
-                del self._inflight_checks[cache_key]
+            if self._inflight_checks.get(inflight_key) is done:
+                del self._inflight_checks[inflight_key]
             # Retrieve the exception so an owner-less failure (every
             # caller cancelled) doesn't log "exception was never
             # retrieved"; the callers that are still waiting get it
@@ -419,7 +492,11 @@ class AuthzEngine:
         return await asyncio.shield(task)
 
     async def _check_and_cache(
-        self, request: AuthzRequest, cache_key: str, contextual: list[dict] | None
+        self,
+        request: AuthzRequest,
+        cache_key: str,
+        contextual: list[dict] | None,
+        token: _CacheToken,
     ) -> bool:
         # Only ever called by `_check_upstream()` after it has already
         # confirmed `self.cache` is configured. Type-narrowing invariant,
@@ -435,7 +512,7 @@ class AuthzEngine:
             context=request.context,
             **self._consistency_kwargs(request),
         )
-        await self._cache_set(cache_key, allowed)
+        await self._cache_set(cache_key, allowed, token)
         return allowed
 
     @staticmethod
@@ -444,19 +521,59 @@ class AuthzEngine:
         (custom ones, older fakes) keep working (DX3-19)."""
         return {"consistency": request.consistency} if request.consistency else {}
 
-    async def _cache_get(self, cache_key: str):
-        """The cache is advisory, never load-bearing: a Redis blip must
+    async def _cache_token(self, cache_ok: bool) -> _CacheToken:
+        """Read before asking OpenFGA; see `_CacheToken`. `cache_ok` is
+        False when this request's cache read just failed, so it doesn't
+        wait for the same timeout again."""
+        generation = self._generation
+        if not cache_ok:
+            return _CacheToken(generation, None, writable=False)
+        # Optional: a cache that isn't a `BaseCache` may not have it.
+        read_version = getattr(self.cache, "version", None)
+        if read_version is None:
+            return _CacheToken(generation, None)
+        if not self._cache_breaker.allow():
+            return _CacheToken(generation, None, writable=False)
+        try:
+            version = await read_version()
+            self._cache_breaker.success()
+            return _CacheToken(generation, version)
+        except Exception:
+            self._cache_failed()
+            logger.exception(
+                json.dumps({"event": "cache_version_failed", "request_id": get_request_id()})
+            )
+            return _CacheToken(generation, None, writable=False)
+
+    def _cache_failed(self) -> None:
+        if self._cache_breaker.failure():
+            if self.metrics:
+                self.metrics.incr("authz_cache_suspended_total")
+            logger.warning(
+                json.dumps(
+                    {"event": "cache_suspended", "retry_every_s": self._cache_breaker.cooldown}
+                )
+            )
+
+    async def _cache_get(self, cache_key: str) -> tuple[bool | None, bool]:
+        """Returns the cached decision, and whether the cache answered.
+
+        The cache is advisory, never load-bearing: a Redis blip must
         degrade to a real OpenFGA check, not turn a pure performance
         optimization into an outage for every check (DX2-4 — the same
         failure class SEC-3/SEC-1 fixed for audit logging and Keycloak
         key rotation)."""
         assert self.cache is not None  # noqa: S101 — callers check first
+        if not self._cache_breaker.allow():
+            return None, False
         try:
             with start_span("py_authz.cache.get") as span:
                 value = await self.cache.get(cache_key)
                 span.set_attribute("py_authz.cache_hit", value is not None)
-                return value
+                self._cache_breaker.success()
+                return value, True
         except Exception:
+            self._cache_failed()
             logger.exception(
                 json.dumps(
                     {
@@ -466,22 +583,83 @@ class AuthzEngine:
                     }
                 )
             )
-            return None
+            return None, False
 
-    async def _cache_set(self, cache_key: str, allowed: bool) -> None:
+    async def _cache_get_many(self, cache_keys: list[str]) -> tuple[dict[str, bool], bool]:
+        """`_cache_get()` for several keys: the ones found, and whether the
+        cache answered."""
+        if not cache_keys:
+            return {}, True
+        get_many = getattr(self.cache, "get_many", None)
+        found: dict[str, bool] = {}
+        if get_many is None:
+            for key in cache_keys:
+                value, cache_ok = await self._cache_get(key)
+                if not cache_ok:
+                    return found, False
+                if value is not None:
+                    found[key] = value
+            return found, True
+        if not self._cache_breaker.allow():
+            return {}, False
+        try:
+            with start_span("py_authz.cache.get") as span:
+                values = await get_many(cache_keys)
+                found = {k: v for k, v in zip(cache_keys, values, strict=True) if v is not None}
+                span.set_attribute("py_authz.cache_hits", len(found))
+            self._cache_breaker.success()
+            return found, True
+        except Exception:
+            self._cache_failed()
+            logger.exception(
+                json.dumps(
+                    {
+                        "event": "cache_get_failed",
+                        "request_id": get_request_id(),
+                        "keys": len(cache_keys),
+                    }
+                )
+            )
+            return {}, False
+
+    async def _cache_set(self, cache_key: str, allowed: bool, token: _CacheToken) -> None:
+        await self._cache_set_many({cache_key: allowed}, token)
+
+    async def _cache_set_many(self, decisions: dict[str, bool], token: _CacheToken) -> None:
         """Same fail-safe policy as `_cache_get` (DX2-4): a cache write
-        failure must never affect the decision just made."""
+        failure must never affect the decisions just made. Skipped if
+        anything was invalidated since `token`: a decision may predate a
+        revoke, and caching it would undo the invalidation."""
         assert self.cache is not None  # noqa: S101 — callers check first
+        if not token.writable or token.generation != self._generation:
+            return
+        if not self._cache_breaker.allow():
+            return
+        set_many = getattr(self.cache, "set_many_if_version", None)
         try:
             with start_span("py_authz.cache.set"):
-                await self.cache.set(cache_key, allowed, ttl=self.cache_ttl)
+                if token.version is not None and set_many is not None:
+                    await set_many(decisions, self.cache_ttl, token.version)
+                else:
+                    for key, allowed in decisions.items():
+                        # An invalidation during the previous write counts too.
+                        if token.generation != self._generation:
+                            break
+                        if token.version is None:
+                            await self.cache.set(key, allowed, ttl=self.cache_ttl)
+                        else:
+                            await self.cache.set_if_version(
+                                key, allowed, self.cache_ttl, token.version
+                            )
+            self._cache_breaker.success()
         except Exception:
+            self._cache_failed()
             logger.exception(
                 json.dumps(
                     {
                         "event": "cache_set_failed",
                         "request_id": get_request_id(),
-                        "cache_key": cache_key,
+                        "keys": len(decisions),
                     }
                 )
             )
@@ -1008,24 +1186,33 @@ class AuthzEngine:
         """Settle `pending` via cache + `batch_check`. Returns the indexes
         still unsettled (all of them if the server lacks `/batch-check`)."""
         start = time.time()
-        misses: list[int] = []
+        # Identical requests share one cache entry and one check.
+        readable = {
+            i: self._scoped_cache_key(requests[i])
+            for i in pending
+            if self.cache and requests[i].reads_cache()
+        }
+        cached, cache_ok = await self._cache_get_many(list(dict.fromkeys(readable.values())))
+        groups: dict[str | int, list[int]] = {}
         for index in pending:
             request = requests[index]
-            if self.cache and request.reads_cache():
-                cached = await self._cache_get(self._scoped_cache_key(request))
-                if cached is not None:
-                    self._bulk_settle(
-                        results,
-                        index,
-                        request,
-                        cached,
-                        cache_hit=True,
-                        duration_ms=(time.time() - start) * 1000,
-                    )
-                    continue
-            misses.append(index)
-        if not misses:
+            hit = cached.get(readable.get(index, ""))
+            if hit is None:
+                key = self._scoped_cache_key(request) if request.is_cacheable() else index
+                groups.setdefault(key, []).append(index)
+                continue
+            self._bulk_settle(
+                results,
+                index,
+                request,
+                hit,
+                cache_hit=True,
+                duration_ms=(time.time() - start) * 1000,
+            )
+        if not groups:
             return []
+        token = await self._cache_token(cache_ok) if self.cache else None
+        misses = [indexes[0] for indexes in groups.values()]
 
         checks = []
         for index in misses:
@@ -1043,7 +1230,11 @@ class AuthzEngine:
         # One consistency per request: the stronger one wins.
         strongest = (
             {"consistency": Consistency.HIGHER_CONSISTENCY}
-            if any(requests[i].consistency is Consistency.HIGHER_CONSISTENCY for i in misses)
+            if any(
+                requests[i].consistency is Consistency.HIGHER_CONSISTENCY
+                for indexes in groups.values()
+                for i in indexes
+            )
             else {}
         )
 
@@ -1058,19 +1249,23 @@ class AuthzEngine:
                 logger.warning(
                     json.dumps({"event": "batch_check_unsupported", "fallback": "check"})
                 )
-                return misses
+                return [i for indexes in groups.values() for i in indexes]
         except Exception as exc:
             outcomes = [exc] * len(misses)
 
         duration = (time.time() - start) * 1000 / len(misses)
-        for index, outcome in zip(misses, outcomes, strict=True):
-            request = requests[index]
+        fresh: dict[str, bool] = {}
+        for (key, indexes), outcome in zip(groups.items(), outcomes, strict=True):
             if isinstance(outcome, Exception):
-                results[index] = BulkAuthzResult(request, False, error=outcome)
+                for index in indexes:
+                    results[index] = BulkAuthzResult(requests[index], False, error=outcome)
                 continue
-            if self.cache and request.is_cacheable():
-                await self._cache_set(self._scoped_cache_key(request), outcome)
-            self._bulk_settle(
-                results, index, request, outcome, cache_hit=False, duration_ms=duration
-            )
+            if isinstance(key, str):
+                fresh[key] = outcome
+            for index in indexes:
+                self._bulk_settle(
+                    results, index, requests[index], outcome, cache_hit=False, duration_ms=duration
+                )
+        if token is not None and fresh:
+            await self._cache_set_many(fresh, token)
         return []

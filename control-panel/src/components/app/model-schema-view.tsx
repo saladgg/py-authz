@@ -1,5 +1,6 @@
 "use client";
 
+import { Braces, LayoutGrid } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -40,12 +41,15 @@ export function ModelSchemaView({ model }: { model: OpenFgaModel }) {
           Schema version {model.schema_version} · {types.length} type{types.length === 1 ? "" : "s"}
         </p>
         <Button variant="outline" size="sm" onClick={() => setShowRaw((v) => !v)}>
+          {showRaw ? <LayoutGrid /> : <Braces />}
           {showRaw ? "Show structured view" : "View raw JSON"}
         </Button>
       </div>
 
       {showRaw ? (
-        <pre className="max-h-[32rem] overflow-auto rounded-md border bg-muted p-4 text-xs">
+        <pre tabIndex={0}
+          aria-label="Model as JSON"
+          className="max-h-[32rem] overflow-auto rounded-lg border bg-card p-4 text-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
           {JSON.stringify(model, null, 2)}
         </pre>
       ) : (
@@ -53,20 +57,22 @@ export function ModelSchemaView({ model }: { model: OpenFgaModel }) {
           {types.map((typeDef) => (
             <Card key={typeDef.type}>
               <CardHeader>
-                <CardTitle className="text-base">{typeDef.type}</CardTitle>
+                <CardTitle className="font-mono">{typeDef.type}</CardTitle>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="space-y-2.5">
                 {Object.keys(typeDef.relations ?? {}).map((relationName) => {
                   const subjects =
                     typeDef.metadata?.relations?.[relationName]?.directly_related_user_types ?? [];
                   return (
-                    <div key={relationName} className="flex flex-wrap items-center gap-1.5 text-sm">
+                    <div key={relationName} className="flex flex-wrap items-center justify-between gap-1.5 text-sm">
                       <span className="font-mono font-medium">{relationName}</span>
-                      {subjects.map((s) => (
-                        <Badge key={s.type} variant="secondary" className="text-xs">
-                          {s.type}
-                        </Badge>
-                      ))}
+                      <span className="flex flex-wrap gap-1">
+                        {subjects.map((s, i) => (
+                          <Badge key={`${s.type} ${i}`} variant="secondary" className="font-mono">
+                            {s.type}
+                          </Badge>
+                        ))}
+                      </span>
                     </div>
                   );
                 })}

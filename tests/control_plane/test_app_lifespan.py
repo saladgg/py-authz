@@ -13,8 +13,13 @@ from starlette.testclient import TestClient
 
 from py_authz.audit.batching import BatchingAuditLogger
 from py_authz.control_plane import app as app_module
-from py_authz.control_plane.rate_limit import InMemoryRateLimiter, RedisRateLimiter
+from py_authz.control_plane.rate_limit import (
+    FallbackRateLimiter,
+    InMemoryRateLimiter,
+    RedisRateLimiter,
+)
 from py_authz.control_plane.settings import ControlPlaneSettings
+from py_authz.control_plane.throttle import FallbackCounter, InMemoryCounter, RequestLimits
 from py_authz.core.exceptions import ConfigurationError
 from py_authz.core.locks import InProcessLockManager, RedisLockManager
 
@@ -139,7 +144,11 @@ def test_lifespan_wires_everything_and_tears_down_in_reverse(patched, events):
         assert patched == ["myapp.models"]
         assert events[0] == "apply_schema"
         assert state.rbac_fga_client.model_id == "rbac-model-1"
-        assert isinstance(state.service_account_rate_limiter, RedisRateLimiter)
+        assert isinstance(state.service_account_rate_limiter, FallbackRateLimiter)
+        assert isinstance(state.service_account_rate_limiter.primary, RedisRateLimiter)
+        assert isinstance(state.request_throttle._counter, FallbackCounter)
+        assert state.request_throttle.limits == RequestLimits(60, 1200, 60)
+        assert state.multi_tenant_authz.invalidate_identity_on_write is True
         assert isinstance(state.tenant_manager.lock_manager, RedisLockManager)
         assert state.redis_cache is not None
         assert set(state.readiness_checks) == {"postgres", "openfga", "redis"}
@@ -188,6 +197,7 @@ def test_lifespan_without_redis_uses_in_process_fallbacks(patched, events, caplo
         assert "0010_audit_logs_filter_indexes" in caplog.text
         assert patched == []
         assert isinstance(state.service_account_rate_limiter, InMemoryRateLimiter)
+        assert isinstance(state.request_throttle._counter, InMemoryCounter)
         assert isinstance(state.tenant_manager.lock_manager, InProcessLockManager)
         assert state.redis_cache is None
         assert set(state.readiness_checks) == {"postgres", "openfga", "openfga_rbac"}

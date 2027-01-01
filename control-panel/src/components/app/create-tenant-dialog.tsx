@@ -41,7 +41,7 @@ export function CreateTenantDialog() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button size="sm" />}>
+      <DialogTrigger render={<Button />}>
         <Plus className="size-4" />
         New tenant
       </DialogTrigger>
@@ -68,8 +68,8 @@ export function CreateTenantDialog() {
           <Button variant="outline" onClick={() => setOpen(false)} disabled={pending}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} disabled={pending || !tenantId.trim()}>
-            {pending ? "Provisioning…" : "Provision"}
+          <Button onClick={handleSubmit} pending={pending} disabled={!tenantId.trim()}>
+            Provision
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -13,6 +13,7 @@ from py_authz.control_plane.jobs import (
     PENDING,
     RUNNING,
     SUCCEEDED,
+    JobConflict,
     JobRunner,
     JobStore,
 )
@@ -23,6 +24,10 @@ class FakeConnection:
     def __init__(self, pool):
         self.pool = pool
 
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
     async def fetchrow(self, query, *args):
         return self.pool._apply(query, args)
 
@@ -31,6 +36,8 @@ class FakeConnection:
         if "WHERE kind" in query:
             kind = args[0]
             rows = [r for r in rows if r["kind"] == kind]
+        if "status IN" in query:
+            rows = [r for r in rows if r["status"] in args[1:]]
         return rows
 
     async def execute(self, query, *args):
@@ -400,3 +407,24 @@ async def test_a_failed_final_status_write_is_logged_and_left_for_the_reaper(
     # ...so the startup reaper is what settles it.
     assert await store.fail_interrupted() == 1
     assert (await store.get(job.id)).status == FAILED
+
+
+@pytest.mark.asyncio
+async def test_a_job_is_refused_while_a_conflicting_one_is_unfinished(patched_asyncpg):
+    store = JobStore(dsn="postgres://fake")
+    await store.connect()
+
+    async def submit(kind="migrate", t=1):
+        return await store.create(
+            kind=kind, params={"t": t}, initiated_by=None, conflicts=lambda j: j.params["t"] == t
+        )
+
+    first = await submit()
+    await submit("sync")  # only jobs of the same kind count
+    await submit(t=2)
+    with pytest.raises(JobConflict) as refused:
+        await submit()
+    assert refused.value.job.id == first.id
+
+    await store.mark_finished(first.id, status=SUCCEEDED, result={})
+    await submit()

@@ -29,6 +29,33 @@ stack, creating the RBAC store, break-glass bootstrap) — this file only covers
 
 ## Running it
 
+From the repo root:
+
+```bash
+make setup      # once: dependencies and Playwright's browser
+make dev        # services, API and panel, with demo data
+```
+
+Open `http://localhost:3001`. Everyone's password is their username,
+and `make otp` prints the 2FA code (or the key to add to your own
+authenticator app):
+
+| Sign in as | To see |
+| --- | --- |
+| `alice` | everything (`system#owner`) |
+| `grace`, `omar`, `nadia` | the panel as an admin, operator and auditor |
+| `bob` | what someone with no role is told |
+| `newcomer` | Keycloak's first sign-in: setting up an authenticator, then a password |
+
+The demo has its own Keycloak realm, database and OpenFGA stores, so your
+`.env`, `.env.local` and other data aren't used or changed. It stays
+between runs; `make dev-reset` deletes it. If a port is taken:
+`make dev DEV_API_PORT=8020 DEV_PANEL_PORT=3002`. The data comes from
+`scripts/seed_demo.py`, which works through the API and refuses any
+address that isn't on this machine.
+
+### With your own configuration
+
 ```bash
 pnpm install
 cp .env.local.example .env.local   # then fill in the values — see docs/control_plane.md
@@ -51,12 +78,30 @@ OpenFGA. From the repo root:
 ```bash
 make services-up
 make panel-e2e                       # or: make panel-e2e ARGS="-g 'full template'"
+make panel-e2e-watch                 # the same, in a browser you can follow
 ```
 
 They cover Keycloak's sign-in pages too, whose look comes from `docker/keycloak/themes/py-authz`.
 
 `e2e/run.py` creates a throwaway realm, OpenFGA stores and database, and deletes them afterwards. On
 failure, traces and both servers' logs are in `test-results/`.
+
+`e2e/ui.spec.ts` seeds the same demo data and checks every screen with axe
+in light and dark mode, and at phone width.
+
+## Look and feel
+
+- **Colours** are tokens in `src/app/globals.css`. One accent (petrol) marks
+  primary actions, selection and focus; green, amber, red and blue only ever
+  mean a status. Use `text-success`, `bg-destructive` and so on, never a
+  Tailwind palette colour. Keycloak's theme repeats the values: change both.
+- **Buttons.** One filled button per form. What opens a confirmation for
+  something destructive is `destructive-outline`; the button that then does
+  it is `destructive`. Use `pending` while it runs. Navigation is a
+  `LinkButton`, a download an `AnchorButton`.
+- **Anything hard to undo** goes through `ConfirmDialog`.
+- **Tables** use `DataTable`, which stacks rows on phones. Times use
+  `Timestamp` (the viewer's time zone), people `PrincipalName`.
 
 ## Project layout
 

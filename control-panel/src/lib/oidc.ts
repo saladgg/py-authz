@@ -16,11 +16,18 @@ interface DiscoveryDocument {
   revocation_endpoint?: string;
 }
 
+const PROVIDER_TIMEOUT_MS = 10_000;
+
+/** `fetch()` that gives up on a provider that doesn't answer. */
+function fetchProvider(url: string, init?: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
+}
+
 let cachedDiscovery: DiscoveryDocument | null = null;
 
 async function getDiscovery(issuer: string): Promise<DiscoveryDocument> {
   if (cachedDiscovery) return cachedDiscovery;
-  const res = await fetch(`${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`);
+  const res = await fetchProvider(`${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`);
   if (!res.ok) {
     throw new Error(`Failed to fetch OIDC discovery document from ${issuer}: ${res.status}`);
   }
@@ -92,7 +99,7 @@ export async function exchangeCodeForTokens(args: {
   codeVerifier: string;
 }): Promise<TokenSet> {
   const discovery = await getDiscovery(args.issuer);
-  const res = await fetch(discovery.token_endpoint, {
+  const res = await fetchProvider(discovery.token_endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -117,7 +124,7 @@ export async function refreshTokens(args: {
   refreshToken: string;
 }): Promise<TokenSet> {
   const discovery = await getDiscovery(args.issuer);
-  const res = await fetch(discovery.token_endpoint, {
+  const res = await fetchProvider(discovery.token_endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -145,7 +152,7 @@ export async function revokeRefreshToken(args: {
   try {
     const discovery = await getDiscovery(args.issuer);
     if (!discovery.revocation_endpoint) return;
-    await fetch(discovery.revocation_endpoint, {
+    await fetchProvider(discovery.revocation_endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({

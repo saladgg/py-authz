@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 from py_authz.api import MultiTenantAuthz
+from py_authz.cache import retry
 from py_authz.cache.redis import RedisCache
 from py_authz.clients.keycloak import KeycloakAdminClient
 from py_authz.control_plane.errors import authz_error_handler
@@ -221,6 +222,27 @@ async def test_deprovision_evicts_the_cached_client_and_purges_cached_decisions(
     assert resp.json()["cache_entries_deleted"] == 1
     assert "acme" not in mta._cache
     assert await cache.get("store-globex:k1") is True
+
+
+@pytest.mark.asyncio
+async def test_deprovision_succeeds_with_a_warning_when_the_cache_is_down(
+    app, client, rbac_authz, tenant_store, monkeypatch
+):
+    await rbac_authz.grant(Identity(id="user:alice"), "owner", System(id=SYSTEM_OBJECT_ID))
+    await tenant_store.set("acme", "store-acme")
+
+    async def down(prefix):
+        raise ConnectionError("redis is down")
+
+    monkeypatch.setattr(app.state.redis_cache, "delete_by_prefix", down)
+    monkeypatch.setattr(retry, "MAX_RETRIES_IN_FLIGHT", 0)
+
+    resp = client.delete("/api/v1/tenants/acme", headers=bearer())
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "deprovisioned"
+    assert resp.json()["cache_entries_deleted"] == 0
+    assert "couldn't be cleared" in resp.json()["warnings"][0]
 
 
 @pytest.mark.asyncio

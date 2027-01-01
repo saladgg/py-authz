@@ -438,3 +438,34 @@ async def test_concurrent_force_refresh_calls_only_fetch_jwks_once(patch_async_c
     # its result instead of each refetching.
     assert http.call_count == 2
     assert all(r == {"keys": [{"kid": "k2"}]} for r in results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keys_cached", [False, True])
+async def test_a_failing_provider_is_not_asked_again_at_once(monkeypatch, keys_cached):
+    """Each request used to wait for its own timeout, one after another,
+    and unknown-`kid` tokens skipped the refetch cooldown."""
+    validator = OIDCJWTValidator(
+        issuer="https://auth.example.com", audience="aud", jwks_url="https://auth.example.com/keys"
+    )
+    fetches = 0
+
+    async def failing_fetch():
+        nonlocal fetches
+        fetches += 1
+        raise IdentityProviderUnavailable("down", service="oidc")
+
+    monkeypatch.setattr(validator, "_fetch_jwks", failing_fetch)
+    monkeypatch.setattr(jwt, "get_unverified_header", lambda t: {"kid": "unknown"})
+    if keys_cached:
+        validator._jwks = {"keys": [{"kid": "k1"}]}
+
+    for _ in range(5):
+        with pytest.raises(IdentityProviderUnavailable):
+            await validator.validate("token")
+    assert fetches == 1
+
+    validator._retry_fetch_at = 0.0  # the few seconds have passed
+    with pytest.raises(IdentityProviderUnavailable):
+        await validator.validate("token")
+    assert fetches == 2

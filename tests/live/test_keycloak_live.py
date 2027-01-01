@@ -6,10 +6,13 @@ stubs or monkeypatches PyJWT/httpx entirely. This fetches a real token from
 a real Keycloak realm via the direct-grant (Resource Owner Password)
 flow and validates it through the unmodified `KeycloakJWTValidator` —
 matching the credentials seeded by `docker/keycloak/realm.json`: client
-`py-authz-demo`, user `alice`/`alice`.
+`py-authz-demo`, user `alice`/`alice` and her development authenticator
+(`scripts/totp.py`).
 """
 
+import asyncio
 import os
+import time
 
 import httpx
 import pytest
@@ -20,23 +23,39 @@ from py_authz.core.exceptions import AuthenticationError
 
 from .conftest import KEYCLOAK_AUDIENCE, KEYCLOAK_ISSUER, requires_keycloak
 
+import totp  # isort: skip — in scripts/, which conftest puts on the path
+
 KEYCLOAK_TEST_USER = os.environ.get("KEYCLOAK_TEST_USER", "alice")
 KEYCLOAK_TEST_PASSWORD = os.environ.get("KEYCLOAK_TEST_PASSWORD", "alice")
+KEYCLOAK_TEST_TOTP_SECRET = os.environ.get("KEYCLOAK_TEST_TOTP_SECRET")
+
+_tokens: list[str] = []
 
 
-async def _fetch_token() -> str:
+async def _password_grant(**code: str) -> httpx.Response:
     async with httpx.AsyncClient() as client:
-        response = await client.post(
+        return await client.post(
             f"{KEYCLOAK_ISSUER}/protocol/openid-connect/token",
             data={
                 "grant_type": "password",
                 "client_id": KEYCLOAK_AUDIENCE,
                 "username": KEYCLOAK_TEST_USER,
                 "password": KEYCLOAK_TEST_PASSWORD,
+                **code,
             },
         )
+
+
+async def _fetch_token() -> str:
+    """One token for the whole module: Keycloak takes each code only once."""
+    if not _tokens:
+        response = await _password_grant(totp=totp.code(KEYCLOAK_TEST_TOTP_SECRET))
+        if response.status_code == 401:  # an earlier run used this code
+            await asyncio.sleep(totp.PERIOD - time.time() % totp.PERIOD + 1)
+            response = await _password_grant(totp=totp.code(KEYCLOAK_TEST_TOTP_SECRET))
         response.raise_for_status()
-        return response.json()["access_token"]
+        _tokens.append(response.json()["access_token"])
+    return _tokens[0]
 
 
 @requires_keycloak
@@ -107,3 +126,17 @@ async def test_a_real_keycloak_access_token_passes_the_hardened_checks():
     )
     with pytest.raises(AuthenticationError):
         await wrong_azp.validate(token)
+
+
+@requires_keycloak
+@pytest.mark.asyncio
+async def test_a_password_without_a_code_gets_no_token():
+    """Otherwise the token endpoint would be a way around 2FA.
+
+    Last in the file, and it waits: another failed sign-in within a second of
+    this one, such as a rerun using the same code, would lock alice out."""
+    response = await _password_grant()
+    await asyncio.sleep(1.1)
+
+    assert response.status_code == 401
+    assert "access_token" not in response.json()

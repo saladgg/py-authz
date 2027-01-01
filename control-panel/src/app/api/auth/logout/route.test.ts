@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const revoked: string[] = [];
+const forgotten: string[] = [];
 let cleared = 0;
 
 vi.mock("@/lib/session", () => ({
   readSession: async () => ({ refreshToken: "rt-123" }),
+  forgetRefresh: (refreshToken: string) => void forgotten.push(refreshToken),
   clearSessionCookie: async () => {
     cleared += 1;
   },
@@ -25,6 +27,7 @@ function request(headers: Record<string, string>) {
 describe("POST /api/auth/logout (SEC3-12)", () => {
   beforeEach(() => {
     revoked.length = 0;
+    forgotten.length = 0;
     cleared = 0;
   });
 

@@ -4,8 +4,11 @@ import json
 import time
 import warnings
 from collections import OrderedDict
+from collections.abc import Collection
 from typing import cast
+from weakref import WeakValueDictionary
 
+from py_authz.cache.retry import invalidate_or_retry
 from py_authz.clients.openfga import OpenFGAClient, OpenFGAConnection
 from py_authz.core.enforcement import AuthzEngine
 from py_authz.core.exceptions import ConfigurationError, TenantNotFoundError
@@ -21,6 +24,7 @@ from py_authz.core.types import (
 )
 from py_authz.modeling.base import Relation, ResourceModel
 from py_authz.modeling.conditions import ConditionRef
+from py_authz.utils.breaker import CircuitBreaker
 
 
 def _to_resource(resource: "Resource | ResourceModel") -> Resource:
@@ -487,9 +491,11 @@ class Authz:
         which `grant()`/`revoke()` never see (DX3-19).
 
         For each changed tuple with a plain subject (`user:alice`), every
-        cached decision for that subject is dropped. A userset or
-        wildcard subject (`group:eng#member`, `user:*`) can change anyone's
-        access, so it purges this engine's whole cache namespace.
+        cached decision for that subject is dropped. Any other subject (a
+        userset `group:eng#member`, a wildcard `user:*`, or an object such
+        as a document's parent `folder:x`) can change anyone's access, so
+        it purges this engine's whole cache namespace. Which types count
+        as plain subjects: `AuthzEngine(principal_types=...)`.
 
         Run it on a timer and pass back the token it returns (store it if
         you need to survive restarts). The first call, with no token,
@@ -507,12 +513,7 @@ class Authz:
                 start_time=None if token else start_time,
             )
             changes = page["changes"]
-            subjects = {change["user"] for change in changes}
-            if any("#" in s or s.endswith(":*") for s in subjects):
-                await self._engine.purge_cache()
-            else:
-                for subject in subjects:
-                    await self._engine.invalidate_identity(subject)
+            await self._engine.invalidate_subjects({change["user"] for change in changes})
             next_token = page["continuation_token"] or token
             if len(changes) < page_size or next_token == token:
                 return next_token
@@ -572,7 +573,7 @@ class Authz:
             reason=reason,
             actor=actor,
         )
-        await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([(identity, relation, resource)])
 
     async def revoke(
         self,
@@ -609,7 +610,7 @@ class Authz:
             reason=reason,
             actor=actor,
         )
-        await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([(identity, relation, resource)])
 
     async def grant_many(
         self,
@@ -642,7 +643,7 @@ class Authz:
                 reason=reason,
                 actor=actor,
             )
-            await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([t[:3] for t in tuples])
 
     async def revoke_many(
         self,
@@ -680,22 +681,29 @@ class Authz:
                 reason=reason,
                 actor=actor,
             )
-            await self._invalidate_cache(identity, relation, resource)
+        await self._invalidate_cache([t[:3] for t in tuples])
 
-    async def _invalidate_cache(self, identity, relation: str, resource) -> None:
-        if not self._engine.cache:
+    async def _invalidate_cache(self, tuples: list[tuple]) -> None:
+        """Drop what these `(identity, relation, resource)` writes made
+        stale. Never raises for a cache failure: the write has happened."""
+        engine = self._engine
+        if not engine.cache:
             return
 
-        if self._engine.invalidate_identity_on_write:
-            await self._engine.invalidate_identity(identity.id)
-            return
+        async def invalidate() -> None:
+            if engine.invalidate_identity_on_write:
+                await engine.invalidate_subjects({identity.id for identity, _, _ in tuples})
+                return
+            # Through the engine, not `engine.cache`, so this respects
+            # `cache_namespace` scoping (see SEC2-4).
+            for identity, relation, resource in tuples:
+                await engine.invalidate(
+                    AuthzRequest(
+                        identity=identity, action=relation, resource=_to_resource(resource)
+                    )
+                )
 
-        # Routed through `AuthzEngine.invalidate()` (rather than touching
-        # `self._engine.cache` directly) so this respects `cache_namespace`
-        # scoping — required once a cache is shared across engines/tenants
-        # (see SEC2-4).
-        request = AuthzRequest(identity=identity, action=relation, resource=_to_resource(resource))
-        await self._engine.invalidate(request)
+        await invalidate_or_retry(invalidate, metrics=engine.metrics)
 
     async def aclose(self, *, flush_audit_timeout: float | None = 5.0) -> None:
         """
@@ -762,6 +770,8 @@ class MultiTenantAuthz:
             OpenFGA model ids are per store, so any value is wrong for all
             tenants but one. Use `model_registry`.
         tenant_manager: provisions tenants the resolver doesn't know.
+        cache_ttl, invalidate_identity_on_write, principal_types: as for
+            `AuthzEngine`, for every tenant.
         cache, audit_logger, metrics, raise_on_denied: forwarded into
             every `AuthzEngine`. A shared `cache` is safe: each tenant's
             engine uses `cache_namespace=store_id` (SEC2-4).
@@ -783,6 +793,9 @@ class MultiTenantAuthz:
         metrics=None,
         raise_on_denied: bool = False,
         max_cached_tenants: int | None = 1000,
+        cache_ttl: int = 60,
+        invalidate_identity_on_write: bool = False,
+        principal_types: Collection[str] = ("user", "service_account"),
     ):
         if connection is None and not api_url:
             raise ConfigurationError("MultiTenantAuthz needs a connection or an api_url")
@@ -806,6 +819,11 @@ class MultiTenantAuthz:
         self.metrics = metrics
         self.raise_on_denied = raise_on_denied
         self.max_cached_tenants = max_cached_tenants
+        self.cache_ttl = cache_ttl
+        self.invalidate_identity_on_write = invalidate_identity_on_write
+        self.principal_types = principal_types
+        #: One for all tenants: they share the cache.
+        self._cache_breaker = CircuitBreaker()
 
         self._cache: OrderedDict[str, Authz] = OrderedDict()
         #: When each cached tenant's model pin was last read.
@@ -816,7 +834,9 @@ class MultiTenantAuthz:
         # sequence in `for_tenant()` (see ARCH2-9). One lock for the whole
         # cache (not per tenant) keeps SEC2-3's size bound meaningful;
         # cache hits never take it.
-        self._resolution_lock = asyncio.Lock()
+        #: One lock per tenant being resolved, gone once nobody holds it.
+        #: One lock for all of them made a cold tenant wait for every other.
+        self._resolution_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def aclose(self) -> None:
         """
@@ -849,13 +869,19 @@ class MultiTenantAuthz:
         Returns:
             bool: whether an entry was cached.
         """
-        async with self._resolution_lock:
+        async with self._resolution_lock(tenant_id):
             authz = self._cache.pop(tenant_id, None)
             self._pinned_at.pop(tenant_id, None)
         if authz is None:
             return False
         await authz.aclose()
         return True
+
+    def _resolution_lock(self, tenant_id: str) -> asyncio.Lock:
+        lock = self._resolution_locks.get(tenant_id)
+        if lock is None:
+            lock = self._resolution_locks[tenant_id] = asyncio.Lock()
+        return lock
 
     async def for_tenant(self, tenant_id: str):
         authz = self._cache.get(tenant_id)
@@ -864,7 +890,7 @@ class MultiTenantAuthz:
             await self._maybe_refresh_pin(tenant_id, authz)
             return authz
 
-        async with self._resolution_lock:
+        async with self._resolution_lock(tenant_id):
             # Re-check: another concurrent call may have finished
             # resolving this exact tenant while we were waiting for the
             # lock (see ARCH2-9).
@@ -930,6 +956,10 @@ class MultiTenantAuthz:
             raise_on_denied=self.raise_on_denied,
             audit_logger=self.audit_logger,
             metrics=self.metrics,
+            cache_ttl=self.cache_ttl,
+            invalidate_identity_on_write=self.invalidate_identity_on_write,
+            principal_types=self.principal_types,
+            cache_breaker=self._cache_breaker,
         )
 
         authz = Authz(engine)

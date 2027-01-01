@@ -5,6 +5,8 @@ import time
 import pytest
 
 from py_authz.control_plane.rate_limit import (
+    COUNT_IN_WINDOW,
+    FallbackRateLimiter,
     InMemoryRateLimiter,
     RateLimitPolicy,
     RedisRateLimiter,
@@ -12,19 +14,18 @@ from py_authz.control_plane.rate_limit import (
 
 
 class FakeRedis:
-    """Minimal INCR/EXPIRE/GET/SET/DELETE double — enough to exercise
+    """Minimal EVAL/GET/SET/DELETE double — enough to exercise
     `RedisRateLimiter`'s exact command sequence."""
 
     def __init__(self):
         self.store: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
 
-    async def incr(self, key: str) -> int:
+    async def eval(self, script, numkeys, key, window):
+        assert script == COUNT_IN_WINDOW
         self.store[key] = str(int(self.store.get(key, "0")) + 1)
-        return int(self.store[key])
-
-    async def expire(self, key: str, seconds: int) -> None:
-        self.ttls[key] = seconds
+        self.ttls.setdefault(key, window)
+        return [int(self.store[key]), self.ttls[key]]
 
     async def get(self, key: str) -> str | None:
         return self.store.get(key)
@@ -166,3 +167,45 @@ async def test_sweep_keeps_a_live_lockout_after_the_policy_is_shortened(monkeypa
     await limiter.record_failure("other")  # over MAX_TRACKED_KEYS: sweeps
 
     assert await limiter.is_locked_out("attacker")
+
+
+# ----------------------------------------------------------------------
+# FallbackRateLimiter
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_lockout_still_works_while_redis_is_down(caplog):
+    class DownRedis:
+        calls = 0
+
+        async def get(self, *_):
+            type(self).calls += 1
+            raise ConnectionError("redis is down")
+
+        eval = delete = get
+
+    policy = RateLimitPolicy(max_failed_attempts=2, lockout_seconds=60)
+    limiter = FallbackRateLimiter(
+        RedisRateLimiter(DownRedis(), policy), InMemoryRateLimiter(policy)
+    )
+
+    assert await limiter.is_locked_out("sa_1") is False
+    await limiter.record_failure("sa_1")
+    await limiter.record_failure("sa_1")
+    assert await limiter.is_locked_out("sa_1") is True
+    await limiter.record_success("sa_1")
+    assert await limiter.is_locked_out("sa_1") is False
+
+    assert DownRedis.calls == 3  # then it stopped waiting for Redis
+    assert caplog.text.count("limits are per replica") == 1
+
+
+@pytest.mark.asyncio
+async def test_fallback_limiter_uses_redis_when_it_works():
+    redis = FakeRedis()
+    primary = RedisRateLimiter(redis, RateLimitPolicy(max_failed_attempts=1))
+    limiter = FallbackRateLimiter(primary, InMemoryRateLimiter())
+    await limiter.record_failure("sa_1")
+    assert await limiter.is_locked_out("sa_1") is True
+    assert await primary.is_locked_out("sa_1") is True

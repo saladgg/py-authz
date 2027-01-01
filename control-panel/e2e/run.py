@@ -11,7 +11,6 @@ API and a production build of the panel run on free ports.
 """
 
 import asyncio
-import json
 import os
 import shutil
 import signal
@@ -30,7 +29,12 @@ from py_authz.clients.openfga import OpenFGAConnection
 
 PANEL = Path(__file__).resolve().parents[1]
 ROOT = PANEL.parent
-KEYCLOAK = os.environ.get("KEYCLOAK_URL", "http://localhost:8081")
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from local_realm import KEYCLOAK, RealmAdmin  # noqa: E402
+from seed_demo import PEOPLE  # noqa: E402
+from totp import secret  # noqa: E402
+
 OPENFGA = os.environ.get("FGA_API_URL", "http://localhost:8082")
 POSTGRES = os.environ.get("POSTGRES_DSN", "postgres://py_authz:py_authz@localhost:5433/py_authz")
 RUN = f"e2e_{uuid.uuid4().hex[:8]}"
@@ -43,46 +47,13 @@ def free_port() -> int:
 
 
 async def create_realm(stack: AsyncExitStack) -> dict[str, str]:
-    """A copy of the dev realm, plus `bob`, who holds no operator role, and
-    `newcomer`, who has yet to choose a password."""
-    http = await stack.enter_async_context(httpx.AsyncClient(base_url=KEYCLOAK, timeout=60))
-
-    async def sign_in() -> None:
-        token = await http.post(
-            "/realms/master/protocol/openid-connect/token",
-            data={
-                "grant_type": "password",
-                "client_id": "admin-cli",
-                "username": os.environ.get("KEYCLOAK_ADMIN", "admin"),
-                "password": os.environ.get("KEYCLOAK_ADMIN_PASSWORD", "admin"),
-            },
-        )
-        token.raise_for_status()
-        http.headers["Authorization"] = f"Bearer {token.json()['access_token']}"
-
-    await sign_in()
-    realm = json.loads((ROOT / "docker/keycloak/realm.json").read_text())
-    realm["realm"] = RUN
-    alice = next(u for u in realm["users"] if u["username"] == "alice")
-    realm["users"] += [
-        alice
-        | {
-            "username": name,
-            "email": f"{name}@example.com",
-            "credentials": [{"type": "password", "value": name, "temporary": False}],
-            "requiredActions": actions,
-        }
-        for name, actions in (("bob", []), ("newcomer", ["UPDATE_PASSWORD"]))
-    ]
-    (await http.post("/admin/realms", json=realm)).raise_for_status()
-
-    async def delete() -> None:
-        await sign_in()  # admin tokens last a minute, less than a slow run
-        (await http.delete(f"/admin/realms/{RUN}")).raise_for_status()
-
-    stack.push_async_callback(delete)
-    found = await http.get(f"/admin/realms/{RUN}/users", params={"username": "alice"})
-    return {"issuer": f"{KEYCLOAK}/realms/{RUN}", "alice": found.json()[0]["id"]}
+    """A copy of the dev realm, plus the demo operators. Until the demo data
+    is seeded none of them holds a role; `bob` never does, and `newcomer`
+    has yet to choose a password."""
+    realms = await RealmAdmin.connect(stack)
+    await realms.create(RUN, PEOPLE)
+    stack.push_async_callback(realms.delete, RUN)
+    return {"issuer": f"{KEYCLOAK}/realms/{RUN}", "alice": await realms.user_id(RUN, "alice")}
 
 
 async def create_database(stack: AsyncExitStack) -> str:
@@ -102,7 +73,7 @@ async def delete_tenant_stores(dsn: str, openfga: OpenFGAConnection) -> None:
         await db.close()
 
 
-def start(stack: AsyncExitStack, name: str, command: list[str], cwd: Path, env: dict) -> None:
+def start(stack: AsyncExitStack, name: str, command: list[str], cwd: Path, env: dict) -> int:
     log = open(PANEL / "test-results" / f"{name}.log", "w")  # noqa: SIM115 — closed below
     process = subprocess.Popen(  # noqa: S603 — fixed commands
         command, cwd=cwd, env=os.environ | env, stdout=log, stderr=subprocess.STDOUT
@@ -117,6 +88,7 @@ def start(stack: AsyncExitStack, name: str, command: list[str], cwd: Path, env: 
         log.close()
 
     stack.callback(stop)
+    return process.pid
 
 
 async def wait_until_up(url: str) -> None:
@@ -171,7 +143,9 @@ async def main(playwright_args: list[str]) -> int:
             "PYTHONPATH": os.pathsep.join([str(PANEL / "e2e"), str(ROOT)]),
         }
         stack.push_async_callback(delete_tenant_stores, dsn, openfga)
-        start(stack, "api", [sys.executable, "-m", "py_authz.control_plane"], ROOT, api_env)
+        api_pid = start(
+            stack, "api", [sys.executable, "-m", "py_authz.control_plane"], ROOT, api_env
+        )
         start(
             stack,
             "panel",
@@ -200,7 +174,16 @@ async def main(playwright_args: list[str]) -> int:
             *playwright_args,
             cwd=PANEL,
             env=os.environ
-            | {"PANEL_URL": panel_url, "KEYCLOAK_URL": KEYCLOAK, "KEYCLOAK_REALM": RUN},
+            | {
+                "PANEL_URL": panel_url,
+                "API_URL": api_url,
+                "POSTGRES_DSN": dsn,
+                "API_PID": str(api_pid),  # for the spec that freezes it
+                "KEYCLOAK_URL": KEYCLOAK,
+                "DEV_TOTP_SECRET": secret(),
+                "KEYCLOAK_REALM": RUN,
+                "PYTHON": sys.executable,  # for specs that seed the demo data
+            },
         )
         return await tests.wait()
 

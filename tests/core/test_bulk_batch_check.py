@@ -5,6 +5,7 @@ import pytest
 
 from py_authz.api import Authz
 from py_authz.cache.memory import InMemoryCache
+from py_authz.cache.redis import RedisCache
 from py_authz.core.enforcement import AuthzEngine
 from py_authz.core.exceptions import (
     AuthorizationDenied,
@@ -14,6 +15,8 @@ from py_authz.core.exceptions import (
     UpstreamRequestRejected,
 )
 from py_authz.core.types import AuthzRequest, Consistency, ContextualTuple, Identity, Resource
+from py_authz.utils.breaker import CircuitBreaker
+from tests.fake_redis import FakeRedis
 
 ALICE = Identity(id="user:alice")
 
@@ -299,3 +302,118 @@ async def test_sync_authz_forwards_consistency():
         with pytest.raises(AuthorizationDenied):
             sync.require("viewer", ALICE, Resource("doc", "2"), consistency="HIGHER_CONSISTENCY")
     assert client.checks[-1]["consistency"] == "HIGHER_CONSISTENCY"
+
+
+@pytest.mark.asyncio
+async def test_identical_requests_are_checked_once_and_cached_in_one_round_trip():
+    calls = []
+
+    class Redis(FakeRedis):
+        async def mget(self, keys):
+            calls.append(("mget", len(keys)))
+            return await super().mget(keys)
+
+        async def eval(self, script, numkeys, *args):
+            calls.append(("eval", numkeys - 1))
+            return await super().eval(script, numkeys, *args)
+
+    client = BatchClient(allowed={"doc:1"})
+    engine = AuthzEngine(client, cache=RedisCache(client=Redis()))
+    in_context = {"context": {"ip": "10.0.0.1"}}
+    requests = [req(1), req(2), req(1), req(1, **in_context), req(1, **in_context)]
+
+    results = await engine.bulk_enforce(requests)
+    assert [r.allowed for r in results] == [True, False, True, True, True]
+    assert [r.request for r in results] == requests
+    # Requests with their own context are never merged.
+    assert [len(checks) for checks, _ in client.batches] == [4]
+    assert calls == [("mget", 2), ("eval", 2)]
+
+    calls.clear()
+    results = await engine.bulk_enforce([req(2), req(1), req(1)])
+    assert [r.allowed for r in results] == [False, True, True]
+    assert len(client.batches) == 1
+    assert calls == [("mget", 2)]
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_asking_for_higher_consistency_gets_it():
+    client = BatchClient(allowed={"doc:1"})
+    engine = AuthzEngine(client)
+    await engine.bulk_enforce([req(1), req(1, consistency=Consistency.HIGHER_CONSISTENCY)])
+    ((checks, kwargs),) = client.batches
+    assert len(checks) == 1
+    assert kwargs == {"consistency": Consistency.HIGHER_CONSISTENCY}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_fails_its_duplicates_and_is_not_cached():
+    cache = InMemoryCache()
+    results = await AuthzEngine(BatchClient(), cache=cache).bulk_enforce([req("bad"), req("bad")])
+    assert all(isinstance(r.error, UpstreamRequestRejected) for r in results)
+    assert not cache._store
+
+
+@pytest.mark.asyncio
+async def test_custom_caches_without_the_bulk_methods_still_work():
+    class PlainCache:
+        def __init__(self):
+            self.data, self.on_set = {}, None
+
+        async def get(self, key):
+            return self.data.get(key)
+
+        async def set(self, key, value, ttl=60):
+            self.data[key] = value
+            if self.on_set:
+                self.on_set()
+
+    cache, client = PlainCache(), BatchClient(allowed={"doc:1"})
+    engine = AuthzEngine(client, cache=cache)
+    for _ in range(2):
+        results = await engine.bulk_enforce([req(1), req(2)])
+        assert [r.allowed for r in results] == [True, False]
+    assert len(client.batches) == 1
+
+    # An invalidation between two writes stops the second.
+    cache.data.clear()
+    cache.on_set = lambda: setattr(engine, "_generation", engine._generation + 1)
+    await engine.bulk_enforce([req(1), req(2)])
+    assert len(cache.data) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_cache_is_not_read_in_bulk():
+    breaker = CircuitBreaker(threshold=1)
+    breaker.failure()
+    cache, client = InMemoryCache(), BatchClient(allowed={"doc:1"})
+    engine = AuthzEngine(client, cache=cache, cache_breaker=breaker)
+    assert [r.allowed for r in await engine.bulk_enforce([req(1)])] == [True]
+    assert not cache._store
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("down", [False, True])
+async def test_custom_caches_with_versions_but_no_bulk_methods(down):
+    class VersionedCache:
+        def __init__(self):
+            self.data, self.reads = {}, 0
+
+        async def get(self, key):
+            self.reads += 1
+            if down:
+                raise ConnectionError
+            return self.data.get(key)
+
+        async def version(self):
+            return "1"
+
+        async def set_if_version(self, key, value, ttl, version):
+            self.data[key] = value
+
+    cache = VersionedCache()
+    engine = AuthzEngine(BatchClient(allowed={"doc:1"}), cache=cache)
+    results = await engine.bulk_enforce([req(1), req(2)])
+    assert [r.allowed for r in results] == [True, False]
+    assert cache.reads == (1 if down else 2)
+    assert list(cache.data.values()) == ([] if down else [True, False])

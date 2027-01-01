@@ -8,7 +8,7 @@ import { cookies } from "next/headers";
 
 import { decrypt, encrypt } from "./crypto";
 import { env } from "./env";
-import { refreshTokens } from "./oidc";
+import { refreshTokens, type TokenSet } from "./oidc";
 
 export const SESSION_COOKIE_NAME = "cp_session";
 export const PKCE_COOKIE_NAME = "cp_pkce";
@@ -34,14 +34,16 @@ export interface Session {
  * refreshing tokens. */
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 8;
 
+/** So a request that's mid-flight right as the token expires gets a clean
+ * refresh instead of a 401 from the backend. */
+const EXPIRY_LEEWAY_MS = 10_000;
+
 function isPastAbsoluteLifetime(session: Session): boolean {
   return Date.now() - session.issuedAt > SESSION_MAX_AGE_SECONDS * 1000;
 }
 
 function isExpired(session: Session): boolean {
-  // 10s leeway so a request that's mid-flight right as the token expires
-  // gets a clean refresh instead of a 401 from the backend.
-  return Date.now() >= session.expiresAt - 10_000;
+  return Date.now() >= session.expiresAt - EXPIRY_LEEWAY_MS;
 }
 
 /**
@@ -85,15 +87,10 @@ export async function readSession(): Promise<Session | null> {
  * refreshing via the OIDC refresh grant if the stored one has expired.
  *
  * Next.js only allows writing cookies from a Route Handler or Server
- * Action, never a plain Server Component render (see `cookies()`'s own
- * docs) — so a read-only call site (a page doing a GET against the
- * control-plane API) can't persist a just-refreshed token back into the
- * cookie. That's fine: the refreshed token is used for *this* request
- * only, and the next request refreshes again from the same (still-valid)
- * refresh token — redundant work, never incorrect. A Route Handler /
- * Server Action performing a mutation calls `writeSessionCookie()`
- * itself and so naturally keeps the cookie in sync as a side effect of
- * normal use.
+ * Action, never from a Server Component render, so a page can't save the
+ * refreshed token. It uses it anyway, and `refreshOnce()` keeps it for the
+ * page's other calls and the requests that follow. Code that can write
+ * cookies should call `getValidSessionForAction()` instead.
  */
 export async function getValidSession(): Promise<Session | null> {
   const session = await readSession();
@@ -102,11 +99,7 @@ export async function getValidSession(): Promise<Session | null> {
   if (!session.refreshToken) return null;
 
   try {
-    const refreshed = await refreshTokens({
-      issuer: env.oidcIssuer(),
-      clientId: env.oidcClientId(),
-      refreshToken: session.refreshToken,
-    });
+    const refreshed = await refreshOnce(session.refreshToken);
     return {
       accessToken: refreshed.accessToken,
       refreshToken: refreshed.refreshToken ?? session.refreshToken,
@@ -119,15 +112,50 @@ export async function getValidSession(): Promise<Session | null> {
   }
 }
 
+/** Shared through `globalThis` because Next bundles pages and Route
+ * Handlers separately, each with its own copy of this module. */
+const shared = globalThis as typeof globalThis & {
+  __cpRefreshes?: Map<string, Promise<TokenSet>>;
+};
+const refreshes = (shared.__cpRefreshes ??= new Map<string, Promise<TokenSet>>());
+
 /**
- * Same as `getValidSession()`, but for Server Actions specifically:
- * Server Actions (unlike a plain Server Component render) are allowed to
- * write cookies, so a token refreshed here is persisted back into the
- * cookie instead of being used for one request and discarded. Every
- * mutation in this app (`lib/actions.ts`) goes through this instead of
- * `getValidSession()` — the natural place for a long-lived session to
- * pick up a refreshed token, since an admin tool's mutations (grant,
- * revoke, provision, ...) happen often enough in a normal session.
+ * Refresh a token once, however many calls need it: a page makes several
+ * at the same time, and each used to ask the provider. With refresh-token
+ * rotation on, all but the first would even have failed. The result is
+ * kept (in this process) until its access token expires.
+ */
+async function refreshOnce(refreshToken: string): Promise<TokenSet> {
+  const known = refreshes.get(refreshToken);
+  if (known) return known;
+
+  const refreshing = refreshTokens({
+    issuer: env.oidcIssuer(),
+    clientId: env.oidcClientId(),
+    refreshToken,
+  });
+  refreshes.set(refreshToken, refreshing);
+  const forget = () => {
+    if (refreshes.get(refreshToken) === refreshing) refreshes.delete(refreshToken);
+  };
+  try {
+    const tokens = await refreshing;
+    setTimeout(forget, Math.max(0, tokens.expiresAt - EXPIRY_LEEWAY_MS - Date.now())).unref();
+    return tokens;
+  } catch (error) {
+    forget();
+    throw error;
+  }
+}
+
+/** At sign-out, so a copy of the old cookie can't pick up the tokens. */
+export function forgetRefresh(refreshToken: string): void {
+  refreshes.delete(refreshToken);
+}
+
+/**
+ * Same as `getValidSession()`, but saves a refreshed token in the cookie.
+ * For Server Actions and Route Handlers, which are allowed to.
  */
 export async function getValidSessionForAction(): Promise<Session | null> {
   const before = await readSession();

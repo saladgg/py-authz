@@ -44,6 +44,7 @@ from py_authz.control_plane.security import (
     parse_account_id,
     verify_secret,
 )
+from py_authz.control_plane.throttle import RequestThrottle, is_expensive
 from py_authz.core.exceptions import AuthenticationError, AuthorizationDenied, InvalidAuthzRequest
 from py_authz.core.types import Identity, Resource
 
@@ -137,6 +138,10 @@ async def _authenticate_service_account(
             "— try again later",
         )
 
+    throttle = _throttle(request)
+    if throttle is not None and not _recently_accepted(token):
+        await throttle.check_network(client_network(request))
+
     store = request.app.state.service_account_store
     record = await store.get(account_id)
     if record is None:
@@ -179,15 +184,15 @@ async def _authenticate_service_account(
     return CurrentPrincipal(identity=identity, kind="service_account", scopes=tuple(record.scopes))
 
 
-#: Successful verifications, keyed on `(sha256(token), stored hash)`
+#: Successful verifications: sha256(token) to the stored hash it matched
 #: (REL3-13). Argon2 is deliberately expensive (~25 ms) and used to run on
 #: the event loop for *every* service-account request, stalling every
-#: other request. Including the stored hash in the key means a rotate
+#: other request. Comparing the stored hash means a rotate
 #: or revoke (both replace `secret_hash`; revoke also sets `revoked_at`,
 #: checked before this) invalidates entries immediately on every replica,
 #: since the record is still read from Postgres on each request — no TTL
 #: window in which a revoked secret keeps working. Bounded LRU.
-_VERIFIED: OrderedDict[tuple[str, str], None] = OrderedDict()
+_VERIFIED: OrderedDict[str, str] = OrderedDict()
 _VERIFIED_MAX = 1024
 
 #: `last_used_at` is informational — writing it on every request was a
@@ -195,15 +200,30 @@ _VERIFIED_MAX = 1024
 _TOUCH_INTERVAL = timedelta(minutes=1)
 
 
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _recently_accepted(token: str) -> bool:
+    """Only says the token is worth checking, not that it's still valid."""
+    return _digest(token) in _VERIFIED
+
+
+def _throttle(request: Request) -> RequestThrottle | None:
+    """`None` in apps built without one (route-level unit tests)."""
+    return getattr(request.app.state, "request_throttle", None)
+
+
 async def _verify_cached(token: str, secret_hash: str) -> bool:
-    key = (hashlib.sha256(token.encode()).hexdigest(), secret_hash)
-    if key in _VERIFIED:
+    key = _digest(token)
+    if _VERIFIED.get(key) == secret_hash:
         _VERIFIED.move_to_end(key)
         return True
     # Off the event loop: argon2 is CPU-bound by design.
     if not await anyio.to_thread.run_sync(verify_secret, token, secret_hash):
         return False
-    _VERIFIED[key] = None
+    _VERIFIED[key] = secret_hash
+    _VERIFIED.move_to_end(key)
     while len(_VERIFIED) > _VERIFIED_MAX:
         _VERIFIED.popitem(last=False)
     return True
@@ -236,18 +256,31 @@ async def get_current_principal(request: Request) -> CurrentPrincipal:
     log line can attribute the acting identity without every route
     needing to plumb it through separately.
     """
+    throttle = _throttle(request)
+    try:
+        principal = await _authenticate(request)
+    except AuthenticationError:
+        if throttle is not None:
+            await throttle.sign_in_failed(client_network(request))
+        raise
+
+    request.state.principal = principal
+    if throttle is not None:
+        await throttle.spend(
+            principal.identity.id, expensive=is_expensive(request.scope.get("endpoint"))
+        )
+    return principal
+
+
+async def _authenticate(request: Request) -> CurrentPrincipal:
     token = _bearer_token(request)
     try:
         account_id = parse_account_id(token)
     except MalformedServiceAccountToken as exc:
         raise AuthenticationError("Invalid or revoked service-account secret") from exc
     if account_id is not None:
-        principal = await _authenticate_service_account(request, token, account_id)
-    else:
-        principal = await _authenticate_operator(request, token)
-
-    request.state.principal = principal
-    return principal
+        return await _authenticate_service_account(request, token, account_id)
+    return await _authenticate_operator(request, token)
 
 
 def _validate_scope_declaration(scope: Scope | str) -> None:

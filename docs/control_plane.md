@@ -18,6 +18,12 @@ actually use it day to day — see [§8](#8-the-nextjs-frontend) and
 half of the backend walkthrough below is
 [`examples/14_control_plane_api.py`](../examples/14_control_plane_api.py).
 
+**Just want to look around?** `make setup`, then `make dev`, starts
+everything with demo data at `http://localhost:3001` (sign in as
+`alice`/`alice` with the code from `make otp`); see
+[`../control-panel/README.md`](../control-panel/README.md#running-it).
+The steps below set up your own instead.
+
 ---
 
 ## 1. Install
@@ -147,6 +153,7 @@ the RBAC store has zero grants at all (see
 ```bash
 TOKEN=$(curl -s -X POST http://localhost:8081/realms/py-authz/protocol/openid-connect/token \
     -d grant_type=password -d client_id=py-authz-demo -d username=alice -d password=alice \
+    -d totp="$(python3 scripts/totp.py)" \
     | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
 
 SUB=$(python3 -c "
@@ -271,7 +278,7 @@ pnpm dev
 ```
 
 Open `http://localhost:3001`, sign in with the same Keycloak
-credentials used above (`alice`/`alice` against the bundled dev realm) —
+credentials used above (`alice`/`alice` against the bundled dev realm, and the code from `make otp`) —
 the break-glass bootstrap fires on this first login exactly like it does
 for the `curl`-driven `GET /auth/me` in step 5, landing you as
 `system#owner`.
@@ -430,11 +437,56 @@ be reached, the tenant is still deprovisioned and the response's
 `warnings` says what to delete by hand. A service account needs
 `identity:write` for this part.
 
+### Two-factor sign-in
+
+The dev realm asks everyone who signs in for a password and a code from
+an authenticator app. Someone without one sets it up at their next
+sign-in, before they get any further. Keycloak enforces this, not py-authz:
+**your own realm needs the same settings**, and the API doesn't check how
+someone signed in. Service accounts have no password and aren't affected.
+
+It applies to the whole realm, including users that onboarding creates and
+any other app there. Limiting it to the panel's client wouldn't be safe: a
+session started in another app with only a password would also open the
+panel.
+
+A dev Keycloak from before this release isn't updated by itself, see
+[Styling the sign-in pages](#styling-the-sign-in-pages) for recreating it.
+For a realm that is already in use, in Keycloak's admin console:
+
+1. **Authentication > Flows**: duplicate `browser`. In its `forms` part,
+   delete the conditional OTP sub-flow and add the step **OTP Form**, set to
+   **Required**. Choose **Action > Bind flow > Browser flow**.
+2. Close the other way in, the token endpoint's password grant. Turn off
+   **Direct access grants** on every client that doesn't need it, or
+   duplicate `direct grant`, replace its conditional OTP sub-flow with a
+   required **OTP** step and bind that.
+3. **Realm settings > Security defenses > Brute force detection**: turn it
+   on, or codes can be guessed by someone who has the password.
+4. Sessions that are already open stay open. To ask everyone now, use
+   **Sessions > Sign out all active sessions**.
+
+Until someone has set up an authenticator, whoever has their password can
+set up their own. So give new accounts a temporary password, and have
+administrators sign in first.
+
+**A lost device:** an administrator checks who is asking, then deletes the
+*Otp* entry under **Users > (the user) > Credentials** and signs out their
+sessions. They set up a new one at their next sign-in. Keep two
+administrators, or one with two devices, so that nobody is locked out for
+good. Keycloak's own recovery codes are a preview feature in the version
+used here (26.0); check its documentation before relying on them.
+
+`alice`'s authenticator in `docker/keycloak/realm.json` has a public secret
+so that scripts and tests can sign in (`make otp`, `scripts/totp.py`).
+Never import that file into a Keycloak others can reach.
+
 ### Styling the sign-in pages
 
 `docker/keycloak/themes/py-authz` gives Keycloak's sign-in, password and
 error pages the control panel's look, including dark mode. It holds only
-styles, wording and images: the page templates are Keycloak's own
+styles, wording, images and a script that labels two fields: the page
+templates are Keycloak's own
 (`keycloak.v2`, Keycloak 24 or later), so upgrades have nothing to merge.
 
 The dev realm uses it. A dev container from before this release has
@@ -445,7 +497,9 @@ recreates it, which **discards its data**: the realm is imported again, and
 For your own Keycloak, copy the folder to `/opt/keycloak/themes/py-authz`
 (in a container, mount it or `COPY` it into the image) and choose
 **Realm settings > Themes > Login theme**. The heading is the realm's
-display name. To rebrand it, copy the folder under another name and
+display name. Also turn on **Realm settings > Localization >
+Internationalization**: without it the pages don't tell screen readers
+their language. To rebrand it, copy the folder under another name and
 change the variables at the top of `login/resources/css/py-authz.css` and
 `login/resources/img/`.
 
@@ -462,6 +516,23 @@ change the variables at the top of `login/resources/css/py-authz.css` and
   reverse proxy, run uvicorn with `--proxy-headers
   --forwarded-allow-ips=<proxy>` so the lockout sees the real client
   address.
+- **Request limits.** Above these, the API answers 429 with a
+  `Retry-After` header. 0 turns a limit off.
+
+  | Variable | Default | Counts |
+  |---|---|---|
+  | `CONTROL_PLANE_REQUESTS_PER_MINUTE` | 1200 | requests per operator or service account |
+  | `CONTROL_PLANE_EXPENSIVE_REQUESTS_PER_MINUTE` | 60 | the same, for onboarding, migrations, model and tenant changes, and the cache screen |
+  | `CONTROL_PLANE_FAILED_SIGN_INS_PER_MINUTE` | 60 | failed sign-ins per client network |
+
+  A network over the last limit can't try more service-account secrets.
+  Operators' tokens and secrets accepted recently keep working, because
+  everyone using the panel shares its address.
+- **One migration per tenant at a time.** Starting another answers 409,
+  on every instance. If the API is killed during a migration, its next start
+  marks the job failed and lifts the block.
+- **Redis outages.** Limits and lockouts are then counted per API process
+  until Redis is back; sign-in keeps working.
 - **Production deployment.** This doc is a local dev walkthrough. For
   anything beyond that: run behind TLS termination, don't reuse the dev
   Keycloak realm/credentials, and read `ControlPlaneSettings`'s own
@@ -472,6 +543,6 @@ change the variables at the top of `login/resources/css/py-authz.css` and
 - **Scaling to more than one control-plane API instance.** `JobRunner`
   (CP-7, backing the Migrations screen's job progress) and the default
   `InMemoryRateLimiter` (CP-16) are both single-process by design for
-  v1 — configure `CONTROL_PLANE_REDIS_URL` for the rate limiter to share
-  state across instances; a real job queue for `control_plane_jobs`
+  v1 — configure `CONTROL_PLANE_REDIS_URL` for the rate limiter and the
+  request limits to share state across instances; a real job queue for `control_plane_jobs`
   would be new work if that ever becomes the bottleneck.

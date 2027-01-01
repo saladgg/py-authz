@@ -4,7 +4,7 @@ import type { NextRequest } from "next/server";
 import { readAuditExport } from "@/lib/audit-export";
 import { toCsv } from "@/lib/csv";
 import { publicErrorMessage, publicErrorStatus } from "@/lib/errors";
-import { getValidSession } from "@/lib/session";
+import { getValidSessionForAction } from "@/lib/session";
 import type { AuditLogEntry } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
  * return value can't produce directly.
  */
 export async function GET(request: NextRequest) {
-  const session = await getValidSession();
+  const session = await getValidSessionForAction();
   if (!session) {
     // A Route Handler serving a download shouldn't redirect a `fetch`/
     // link click into an HTML login page — a clean 401 is more useful to

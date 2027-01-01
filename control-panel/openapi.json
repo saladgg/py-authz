@@ -1977,7 +1977,7 @@
         ]
       },
       "post": {
-        "description": "`dry_run=true` runs synchronously (a dry run is read-only and bounded\nby the same concurrency `MigrationManager.dry_run_batch()` already\nuses \u2014 no need for the job machinery just to preview). Otherwise\nreturns a `pending` job immediately; poll `GET /migrations/{job_id}`.",
+        "description": "`dry_run=true` runs synchronously (a dry run is read-only and bounded\nby the same concurrency `MigrationManager.dry_run_batch()` already\nuses \u2014 no need for the job machinery just to preview). Otherwise\nreturns a `pending` job immediately; poll `GET /migrations/{job_id}`.\n409 if an unfinished migration covers any of the same tenants.",
         "operationId": "start_migration_api_v1_migrations_post",
         "requestBody": {
           "content": {

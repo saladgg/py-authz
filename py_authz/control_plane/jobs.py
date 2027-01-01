@@ -70,6 +70,14 @@ class Job:
         }
 
 
+class JobConflict(Exception):
+    """An unfinished job rules out the one being submitted."""
+
+    def __init__(self, job: Job):
+        super().__init__(f"conflicts with unfinished job {job.id}")
+        self.job = job
+
+
 def _new_id() -> str:
     return f"job_{uuid.uuid4().hex}"
 
@@ -134,10 +142,34 @@ class JobStore:
             created_at=row["created_at"],
         )
 
-    async def create(self, *, kind: str, params: dict[str, Any], initiated_by: str | None) -> Job:
+    async def create(
+        self,
+        *,
+        kind: str,
+        params: dict[str, Any],
+        initiated_by: str | None,
+        conflicts: Callable[[Job], bool] | None = None,
+    ) -> Job:
+        """Raises `JobConflict` if `conflicts` is true of any unfinished job
+        of the same kind."""
         pool = self._require_pool()
         job_id = _new_id()
-        async with pool.acquire(timeout=self.command_timeout) as conn:
+        async with pool.acquire(timeout=self.command_timeout) as conn, conn.transaction():
+            if conflicts is not None:
+                # Held until commit, so that two submissions at once, on any
+                # replica, can't each miss the other's row.
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext($1))", f"py_authz:jobs:{kind}"
+                )
+                unfinished = await conn.fetch(
+                    "SELECT * FROM control_plane_jobs WHERE kind = $1 AND status IN ($2, $3)",
+                    kind,
+                    PENDING,
+                    RUNNING,
+                )
+                for other in map(self._from_row, unfinished):
+                    if conflicts(other):
+                        raise JobConflict(other)
             row = await conn.fetchrow(
                 """
                 INSERT INTO control_plane_jobs (id, kind, status, params_json, initiated_by)
@@ -255,6 +287,7 @@ class JobRunner:
         params: dict[str, Any],
         initiated_by: str | None,
         work: Callable[[], Awaitable[dict[str, Any]]],
+        conflicts: Callable[[Job], bool] | None = None,
     ) -> Job:
         """
         Create the `pending` row and start `work()` in the background.
@@ -265,8 +298,13 @@ class JobRunner:
         non-empty `failed` mapping (a batch job's per-item failures, e.g.
         `MigrationManager.migrate_all()`'s) ends `partial` if anything
         also `succeeded`, else `failed` — not `succeeded` (REL3-3).
+
+        With `conflicts`, raises `JobConflict` instead if that's true of an
+        unfinished job of the same kind.
         """
-        job = await self.store.create(kind=kind, params=params, initiated_by=initiated_by)
+        job = await self.store.create(
+            kind=kind, params=params, initiated_by=initiated_by, conflicts=conflicts
+        )
         task = asyncio.create_task(self._run(job.id, work))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)

@@ -1,23 +1,39 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { ShieldPlus, Users } from "lucide-react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { DataTable } from "@/components/app/data-table";
+import { Field, SelectField } from "@/components/app/field";
+import { PrincipalName } from "@/components/app/principal-name";
 import { RoleBadge } from "@/components/app/status-badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { grantRole, revokeRole } from "@/lib/actions";
 import { listRoles } from "@/lib/client-fetch";
 import { ROLE_LABELS } from "@/lib/rbac";
 import type { Role, RoleGrant, SubjectKind } from "@/lib/types";
 
-const ROLES: Role[] = ["owner", "admin", "operator", "auditor", "viewer"];
+/** Each role includes everything after it (`rbac_model.py`). */
+const ROLES = (["owner", "admin", "operator", "auditor", "viewer"] as const).map((role) => ({
+  value: role as Role,
+  label: ROLE_LABELS[role],
+}));
+const SUBJECT_KINDS: { value: SubjectKind; label: string }[] = [
+  { value: "user", label: "Operator" },
+  { value: "service_account", label: "Service account" },
+];
 
-export function RolesPanel({ tenantIds }: { tenantIds: string[] }) {
+interface RolesPanelProps {
+  tenantIds: string[];
+  /** Principal ID to email or account name. */
+  names: ReadonlyMap<string, string>;
+}
+
+export function RolesPanel({ tenantIds, names }: RolesPanelProps) {
   return (
     <Tabs defaultValue="system">
       <TabsList>
@@ -25,10 +41,10 @@ export function RolesPanel({ tenantIds }: { tenantIds: string[] }) {
         <TabsTrigger value="tenant">Tenant roles</TabsTrigger>
       </TabsList>
       <TabsContent value="system" className="pt-4">
-        <ScopeGrants scope="system" />
+        <ScopeGrants scope="system" names={names} />
       </TabsContent>
       <TabsContent value="tenant" className="pt-4">
-        <ScopeGrants scope="tenant" tenantIds={tenantIds} />
+        <ScopeGrants scope="tenant" tenantIds={tenantIds} names={names} />
       </TabsContent>
     </Tabs>
   );
@@ -43,7 +59,15 @@ function parseSubject(subject: string): { kind: SubjectKind; id: string } {
   return { kind: "user", id: subject.replace(/^user:/, "") };
 }
 
-function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantIds?: string[] }) {
+function ScopeGrants({
+  scope,
+  tenantIds,
+  names,
+}: {
+  scope: "system" | "tenant";
+  tenantIds?: string[];
+  names: ReadonlyMap<string, string>;
+}) {
   const [tenantId, setTenantId] = useState(tenantIds?.[0] ?? "");
   const [grants, setGrants] = useState<RoleGrant[]>([]);
   const [loading, setLoading] = useState(true);
@@ -52,6 +76,8 @@ function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantI
   const [role, setRole] = useState<Role>("auditor");
   const [pending, setPending] = useState(false);
 
+  const suggestions = useId();
+  const principal = (id: string) => `${subjectKind}:${id.trim()}`;
   const activeTenantId = scope === "tenant" ? tenantId : undefined;
   const ready = scope === "system" || Boolean(activeTenantId);
 
@@ -90,7 +116,7 @@ function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantI
         role,
       });
       if (result.success) {
-        toast.success(`Granted ${role} to ${subject}.`);
+        toast.success(`Granted ${role} to ${names.get(principal(subject)) ?? subject.trim()}.`);
         setSubject("");
         await refetch();
       } else {
@@ -104,85 +130,82 @@ function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantI
   return (
     <div className="space-y-4">
       {scope === "tenant" ? (
-        <div className="grid max-w-xs gap-2">
-          <Select value={tenantId} onValueChange={(value) => setTenantId(value ?? "")}>
-            <SelectTrigger>
-              <SelectValue placeholder="Choose a tenant" />
-            </SelectTrigger>
-            <SelectContent>
-              {(tenantIds ?? []).map((id) => (
-                <SelectItem key={id} value={id}>
-                  {id}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className="max-w-xs">
+          <SelectField
+            label="Tenant"
+            value={tenantId}
+            onChange={setTenantId}
+            options={(tenantIds ?? []).map((id) => ({ value: id, label: id }))}
+            placeholder="Choose a tenant"
+          />
         </div>
       ) : null}
 
       {ready ? (
         <>
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="grid gap-1">
-              <label htmlFor="role-subject-kind" className="text-xs font-medium text-muted-foreground">
-                Subject type
-              </label>
-              <Select value={subjectKind} onValueChange={(v) => setSubjectKind(v as SubjectKind)}>
-                <SelectTrigger id="role-subject-kind" className="w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="user">Operator</SelectItem>
-                  <SelectItem value="service_account">Service account</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-1">
-              <label htmlFor="role-subject" className="text-xs font-medium text-muted-foreground">
-                {subjectKind === "user" ? "Subject (OIDC sub)" : "Service account id"}
-              </label>
-              <Input
-                id="role-subject"
-                placeholder={subjectKind === "user" ? "alice" : "sa_…"}
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                className="w-48"
-              />
-            </div>
-            <div className="grid gap-1">
-              <label htmlFor="role-role" className="text-xs font-medium text-muted-foreground">
-                Role
-              </label>
-              <Select value={role} onValueChange={(v) => setRole(v as Role)}>
-                <SelectTrigger id="role-role" className="w-36">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ROLES.map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {ROLE_LABELS[r]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <Button onClick={handleGrant} disabled={pending || !subject.trim()}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleGrant();
+            }}
+            className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-[11rem_1fr_9rem_auto]"
+          >
+            <SelectField
+              label="Subject type"
+              value={subjectKind}
+              onChange={(kind) => {
+                setSubjectKind(kind);
+                setSubject("");
+              }}
+              options={SUBJECT_KINDS}
+            />
+            {/* Suggests people by email but fills in their ID: an email isn't
+                proof of who someone is, so it's never what gets the role. */}
+            <Field
+              label={subjectKind === "user" ? "Subject (OIDC sub)" : "Service account ID"}
+              value={subject}
+              onChange={setSubject}
+              list={suggestions}
+              placeholder={subjectKind === "user" ? "Type an email or paste an ID" : "Type a name or paste an ID"}
+              hint={names.get(principal(subject))}
+            />
+            <datalist id={suggestions}>
+              {[...names]
+                .filter(([id]) => id.startsWith(`${subjectKind}:`))
+                .map(([id, name]) => (
+                  <option key={id} value={id.slice(subjectKind.length + 1)}>
+                    {name}
+                  </option>
+                ))}
+            </datalist>
+            <SelectField label="Role" value={role} onChange={setRole} options={ROLES} />
+            {/* In line with the fields: their labels' height, then theirs. */}
+            <Button type="submit" pending={pending} disabled={!subject.trim()} className="lg:mt-5">
+              {pending ? null : <ShieldPlus />}
               Grant
             </Button>
-          </div>
+          </form>
 
+          {loading ? (
+            <div aria-busy="true" className="space-y-2">
+              <span className="sr-only">Loading roles…</span>
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-11" />
+              ))}
+            </div>
+          ) : (
           <DataTable
             columns={[
-              { header: "Subject", cell: (g: RoleGrant) => g.subject },
+              { header: "Subject", cell: (g: RoleGrant) => <PrincipalName id={g.subject} emails={names} /> },
               { header: "Role", cell: (g: RoleGrant) => <RoleBadge role={g.role} /> },
               {
-                header: "",
-                className: "text-right",
+                header: "Actions",
+                actions: true,
                 cell: (g: RoleGrant) => (
                   <ConfirmDialog
-                    triggerElement={<Button variant="outline" size="sm" />}
+                    triggerElement={<Button variant="destructive-outline" size="sm" />}
                     triggerLabel="Revoke"
-                    title={`Revoke ${g.role} from ${g.subject}?`}
+                    title={`Revoke ${g.role} from ${names.get(g.subject) ?? g.subject}?`}
                     description={`This removes their ${scope === "system" ? "system-wide" : `tenant:${activeTenantId}`} ${g.role} role.`}
                     confirmLabel="Revoke"
                     destructive
@@ -205,8 +228,10 @@ function ScopeGrants({ scope, tenantIds }: { scope: "system" | "tenant"; tenantI
             ]}
             rows={grants}
             rowKey={(g) => `${g.subject}:${g.role}`}
-            emptyMessage={loading ? "Loading…" : "No roles granted at this scope yet."}
+            emptyIcon={Users}
+            emptyMessage="No roles granted at this scope yet."
           />
+          )}
         </>
       ) : (
         <p className="text-sm text-muted-foreground">Choose a tenant to manage its roles.</p>

@@ -6,6 +6,43 @@ break or surprise an existing deployment. Newest first.
 
 ## Unreleased
 
+- **Revokes can no longer be undone by a check already in progress.**
+  `RedisCache` now needs a client with `eval` (Lua scripts) and keeps one
+  extra key, `version:<prefix>`. If you restrict Redis by ACL, allow both.
+  Upgrade every replica: older ones don't take part.
+- **`grant`/`revoke` no longer raise when only the cache fails.** The error
+  is logged and the invalidation retried. Alert on
+  `authz_cache_invalidation_failed_total`.
+- **`invalidate_from_changes()` drops all entries when a changed tuple's
+  subject isn't a `user:` or `service_account:`.** Set
+  `AuthzEngine(principal_types=...)` if yours have other types.
+- **The control plane answers 413 to bodies over 2 MiB.** Change it with
+  `CONTROL_PLANE_MAX_BODY_BYTES`.
+- **On Redis Cluster, give `RedisCache` a hash tag as its prefix**, such as
+  `prefix="{py_authz}:"`. Its scripts and bulk reads use several keys at
+  once, and those must be in the same slot.
+- **`bulk_enforce()` sends identical requests in a batch to OpenFGA once**,
+  and reads and writes the cache in one round trip each. A custom cache can
+  do the same by overriding `get_many()` and `set_many_if_version()`.
+- **Starting a migration answers 409** while an unfinished one covers any of
+  the same tenants.
+- **The control plane limits requests** and answers 429 with `Retry-After`:
+  1200 a minute per operator or service account, of which 60 may start
+  heavy work (creating tenants, for example). Scripts that do more should
+  wait and retry, or raise `CONTROL_PLANE_REQUESTS_PER_MINUTE` and
+  `CONTROL_PLANE_EXPENSIVE_REQUESTS_PER_MINUTE`.
+- **A Redis outage no longer stops service accounts from signing in.**
+  `RedisRateLimiter` now needs a client with `eval`, like `RedisCache`.
+- **A cache that keeps failing is skipped** and tried again every five
+  seconds. Alert on `authz_cache_suspended_total`.
+- **A model change or tenant deletion no longer fails when only the cache
+  does.** Deletion reports it in `warnings`.
+- **After a failed JWKS fetch, sign-in fails at once for five seconds**
+  instead of each request waiting for its own timeout.
+- **`MultiTenantAuthz` takes `cache_ttl`, `invalidate_identity_on_write`
+  and `principal_types`.** The control plane now turns on the second.
+- **The control panel gives up on the API** after 10 seconds when reading
+  and 60 when changing something.
 - **Tenant onboarding from a template** (CP-20), at `/api/v1/onboarding`
   and in the control panel. The `control-plane` extra now needs `pyyaml`.
   It works for OpenFGA straight away; to create Keycloak users, groups and

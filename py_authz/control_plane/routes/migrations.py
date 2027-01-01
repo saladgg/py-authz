@@ -16,10 +16,11 @@ from py_authz.control_plane.deps import (
     get_tenant_store,
 )
 from py_authz.control_plane.errors import public_message
-from py_authz.control_plane.jobs import JobRunner, JobStore
+from py_authz.control_plane.jobs import Job, JobConflict, JobRunner, JobStore
 from py_authz.control_plane.responses import JobList, JobOut, MigrationDryRunOut
 from py_authz.control_plane.schemas import MAX_PAGE_SIZE, MigrationRequest
 from py_authz.control_plane.scopes import Scope
+from py_authz.control_plane.throttle import expensive
 from py_authz.core.exceptions import InvalidAuthzRequest
 from py_authz.core.migrations_manager import MigrationManager
 
@@ -46,6 +47,7 @@ async def _resolve_tenant_ids(body: MigrationRequest, tenant_store) -> list[str]
 @router.post(
     "", response_model=JobOut | MigrationDryRunOut, dependencies=[Depends(_require_operator)]
 )
+@expensive
 async def start_migration(
     body: MigrationRequest,
     principal: CurrentPrincipal = Depends(_require_operator),
@@ -59,6 +61,7 @@ async def start_migration(
     by the same concurrency `MigrationManager.dry_run_batch()` already
     uses — no need for the job machinery just to preview). Otherwise
     returns a `pending` job immediately; poll `GET /migrations/{job_id}`.
+    409 if an unfinished migration covers any of the same tenants.
     """
     tenant_ids = await _resolve_tenant_ids(body, tenant_store)
 
@@ -80,12 +83,23 @@ async def start_migration(
             "failed": {tid: public_message(exc) for tid, exc in batch.failed.items()},
         }
 
-    job = await job_runner.submit(
-        kind=_JOB_KIND,
-        params={"tenant_ids": tenant_ids, "all_tenants": body.all_tenants},
-        initiated_by=principal.identity.id,
-        work=work,
-    )
+    def overlaps(other: Job) -> bool:
+        return not set(tenant_ids).isdisjoint((other.params or {}).get("tenant_ids", []))
+
+    try:
+        job = await job_runner.submit(
+            kind=_JOB_KIND,
+            params={"tenant_ids": tenant_ids, "all_tenants": body.all_tenants},
+            initiated_by=principal.identity.id,
+            work=work,
+            conflicts=overlaps,
+        )
+    except JobConflict as exc:
+        raise HTTPException(
+            409,
+            f"Migration {exc.job.id} is still running for some of these tenants. "
+            "Wait for it to finish, then try again.",
+        ) from exc
     return job.to_dict()
 
 

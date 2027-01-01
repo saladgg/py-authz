@@ -39,13 +39,18 @@ help: ## Show this help message
 	@echo "  py-authz"
 	@echo "  ===================="
 	@echo ""
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 
 # ----------------------------------------------------------
 # Environment Setup
 # ----------------------------------------------------------
+
+.PHONY: setup
+setup: install-dev panel-install ## First-time local setup: Python and panel dependencies, and Playwright's browser
+	cd control-panel && pnpm exec playwright install chromium
+	@echo "Ready. 'make dev' starts everything with demo data."
 
 .PHONY: venv
 venv: ## Create a virtual environment with Python 3.13
@@ -224,7 +229,30 @@ control-plane-ready: ## Probe a running control-plane API: /livez, then /readyz 
 # control-plane API above. Requires pnpm; see control-panel/README.md.
 # ----------------------------------------------------------
 
-.PHONY: panel-install panel-dev panel-build panel-lint panel-typecheck panel-test panel-audit panel-check panel-types-check panel-e2e
+# The whole thing locally, with demo data (scripts/dev_stack.py). It has its
+# own realm, database and stores, so your .env and py-authz data aren't used.
+DEV_API_PORT   ?= 8010
+DEV_PANEL_PORT ?= 3001
+DEV_ENV := DEV_API_PORT=$(DEV_API_PORT) DEV_PANEL_PORT=$(DEV_PANEL_PORT)
+
+.PHONY: dev dev-empty dev-seed dev-reset
+dev: services-up ## Run the API and panel with demo data, sign in as alice/alice (DEV_API_PORT=, DEV_PANEL_PORT= to change ports)
+	$(DEV_ENV) uv run python scripts/dev_stack.py run
+
+dev-empty: services-up ## Same as dev, but add no demo data (empty only after `make dev-reset`)
+	$(DEV_ENV) uv run python scripts/dev_stack.py run --no-seed
+
+dev-seed: ## Add whatever demo data is missing to a running `make dev`
+	uv run python scripts/seed_demo.py --api-url http://localhost:$(DEV_API_PORT)
+
+dev-reset: ## Delete the demo realm, database and stores (stop `make dev` first)
+	uv run python scripts/dev_stack.py reset
+
+.PHONY: otp
+otp: ## Print the current 2FA code of the development accounts (alice and the demo operators)
+	@uv run python scripts/totp.py
+
+.PHONY: panel-install panel-dev panel-build panel-lint panel-typecheck panel-test panel-audit panel-check panel-types-check panel-e2e panel-e2e-watch
 
 panel-install: ## Install the control-panel frontend's dependencies (exactly as locked)
 	cd control-panel && pnpm install --frozen-lockfile
@@ -246,7 +274,11 @@ panel-test: ## Run the control-panel unit tests (vitest)
 
 panel-e2e: ## Run the Playwright tests against the real stack (needs `make services-up`; ARGS go to Playwright)
 	cd control-panel && pnpm exec playwright install chromium
-	uv run python control-panel/e2e/run.py $(ARGS)
+	uv run python control-panel/e2e/run.py $(WATCH_ARGS) $(ARGS)
+
+panel-e2e-watch: export SLOW_MO ?= 250
+panel-e2e-watch: WATCH_ARGS = --headed
+panel-e2e-watch: panel-e2e ## panel-e2e in a visible browser, slowed down to follow (SLOW_MO=ms to change)
 
 panel-types-check: ## Fail if src/lib/api-schema.ts is stale against openapi.json
 	cd control-panel && pnpm gen:types && git diff --exit-code -- src/lib/api-schema.ts

@@ -152,7 +152,8 @@ that to create a store, then point the same client at it for model sync.
 | `RedisCache` | multi-worker or multi-instance deployments. Prefixed keys (`py_authz:` by default), TTL via Redis `EX`. |
 
 The engine is agnostic — if your custom cache implements the four methods,
-it plugs in.
+it plugs in. Implement `version()` and `set_if_version()` too if several
+processes share it (see below).
 
 ### Invalidation
 
@@ -161,6 +162,22 @@ call `AuthzEngine.invalidate(request)` with the same request shape, or delete
 the key directly (`InMemoryCache.delete` / `RedisCache.delete`) using the
 deterministic key format. For bulk invalidation patterns (e.g. "all keys for
 this user"), use `RedisCache` and issue a `SCAN`-based delete out-of-band.
+
+Every invalidation also changes the cache's `version()`. The engine reads it
+before asking OpenFGA and stores the answer with `set_if_version()`, so a
+check that started before a revoke and finished after it is not cached. On
+Redis the version is shared, which covers the other replicas.
+
+`grant`/`revoke` don't fail if the cache does: the write has already
+happened. The invalidation is logged (`cache_invalidation_failed`), counted
+(`authz_cache_invalidation_failed_total`) and retried for about 30 seconds.
+Until then an old decision can be served, at most for `cache_ttl`. Model
+changes and tenant deletion treat a failing cache the same way.
+
+After three failures in a row the engine stops using the cache and tries it
+again every five seconds (`cache_suspended`, `authz_cache_suspended_total`),
+so a cache that hangs doesn't add its timeout to every check. Invalidations
+are still attempted. Pass `cache_breaker=CircuitBreaker(...)` to change this.
 
 ---
 
@@ -338,4 +355,6 @@ behavior per failure mode (e.g. 401 vs 403 vs 503).
   `OIDCJWTValidator`'s `jwks_refresh_cooldown` caps how often an
   unrecognized `kid` can force a JWKS refetch (see SEC-1) — that's a
   self-protection mechanism for one internal code path, not a general
-  rate-limiting feature.
+  rate-limiting feature. After a failed fetch they also fail at once for
+  five seconds instead of waiting for another timeout. (The control-plane
+  API does limit its callers; see `docs/control_plane.md` §10.)

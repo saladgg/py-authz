@@ -1,3 +1,7 @@
+import uuid
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from os.path import commonprefix
+
 from py_authz.cache.base import BaseCache
 from py_authz.utils.deps import REDIS_CLIENT_DEFAULTS, require_redis
 
@@ -53,6 +57,8 @@ class RedisCache(BaseCache):
             client if client is not None else redis.from_url(url, **REDIS_CLIENT_DEFAULTS)
         )
         self._prefix = prefix
+        # Outside `prefix`, so `clear()` and `count_keys()` never see it.
+        self._version_key = f"version:{prefix}"
 
     def _key(self, key: str) -> str:
         """
@@ -100,7 +106,49 @@ class RedisCache(BaseCache):
         """
         Delete a key from Redis.
         """
+        await self._bump_version()
         await self._client.delete(self._key(key))
+
+    async def version(self) -> str:
+        """
+        See `BaseCache.version()`. Shared by every process using this
+        prefix, so an invalidation on one replica also stops the others
+        from caching a check they had already started.
+        """
+        value = await self._client.get(self._version_key)
+        return value.decode() if value is not None else ""
+
+    async def set_if_version(self, key: str, value: bool, ttl: int, version: str) -> bool:
+        """See `BaseCache.set_if_version()`."""
+        return await self.set_many_if_version({key: value}, ttl, version)
+
+    async def get_many(self, keys: Sequence[str]) -> list[bool | None]:
+        values: list[bool | None] = []
+        for chunk in _chunks([self._key(key) for key in keys]):
+            found = await self._client.mget(chunk)
+            values += [None if v is None else v.decode() == "1" for v in found]
+        return values
+
+    async def set_many_if_version(self, values: Mapping[str, bool], ttl: int, version: str) -> bool:
+        for chunk in _chunks(list(values.items())):
+            stored = await self._client.eval(
+                _SET_IF_VERSION,
+                1 + len(chunk),
+                self._version_key,
+                *(self._key(key) for key, _ in chunk),
+                version,
+                ttl,
+                *("1" if value else "0" for _, value in chunk),
+            )
+            if not stored:
+                return False
+        return True
+
+    async def _bump_version(self) -> None:
+        """Always *before* deleting: a stale result is then either written
+        first and deleted, or refused. A random value rather than a
+        counter, so it can expire without ever repeating."""
+        await self._client.set(self._version_key, uuid.uuid4().hex, ex=_VERSION_TTL)
 
     async def clear(self) -> None:
         """
@@ -195,13 +243,25 @@ class RedisCache(BaseCache):
             raise ValueError("key_prefix must be non-empty — use clear() to delete everything")
         return await self._delete_matching(f"{_glob_escape(self._prefix + key_prefix)}*")
 
-    async def _delete_matching(self, pattern: str) -> int:
+    async def delete_by_prefixes(self, key_prefixes: Collection[str]) -> int:
+        """`delete_by_prefix()` for several prefixes, in one scan rather
+        than one each: a scan visits every key in the Redis database."""
+        if not key_prefixes or not all(key_prefixes):
+            raise ValueError("key_prefixes must be non-empty — use clear() to delete everything")
+        full = tuple(self._prefix + p for p in key_prefixes)
+        return await self._delete_matching(f"{_glob_escape(commonprefix(full))}*", full)
+
+    async def _delete_matching(self, pattern: str, prefixes: tuple[str, ...] = ()) -> int:
         """`SCAN` with a large `COUNT` and `UNLINK` in batches (REL3-18) —
         previously one `DELETE` round trip per key on a `COUNT 10` scan,
         i.e. ~100k SCANs and up to 1M round trips for 1M keys."""
+        await self._bump_version()
         deleted = 0
         batch: list = []
         async for key in self._client.scan_iter(match=pattern, count=_SCAN_COUNT):
+            text = key.decode() if isinstance(key, bytes) else key
+            if prefixes and not text.startswith(prefixes):
+                continue
             batch.append(key)
             if len(batch) >= _DELETE_BATCH:
                 deleted += await self._client.unlink(*batch)
@@ -213,6 +273,28 @@ class RedisCache(BaseCache):
 
 _SCAN_COUNT = 1000
 _DELETE_BATCH = 500
+#: Keys read or written in one command: Redis serves nobody else meanwhile.
+_BATCH = 500
+
+
+def _chunks[T](items: list[T]) -> Iterator[list[T]]:
+    for start in range(0, len(items), _BATCH):
+        yield items[start : start + _BATCH]
+
+
+#: Seconds a version outlives its invalidation. It only has to outlast
+#: the slowest check that was in flight at the time.
+_VERSION_TTL = 3600
+
+_SET_IF_VERSION = """
+if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then
+    return 0
+end
+for i = 2, #KEYS do
+    redis.call('set', KEYS[i], ARGV[i + 1], 'EX', ARGV[2])
+end
+return 1
+"""
 
 
 def _glob_escape(value: str) -> str:

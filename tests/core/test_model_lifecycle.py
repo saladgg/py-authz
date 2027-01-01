@@ -2,6 +2,7 @@
 
 import pytest
 
+from py_authz.cache import retry
 from py_authz.cache.memory import InMemoryCache
 from py_authz.core.exceptions import ModelValidationError
 from py_authz.core.model_lifecycle import ModelLifecycle
@@ -152,6 +153,22 @@ async def test_without_a_tenant_or_store_the_side_effects_are_skipped():
 
     assert registry._data == {}
     assert await cache.get("k") is True
+
+
+@pytest.mark.asyncio
+async def test_a_model_change_succeeds_when_the_cache_is_down(monkeypatch):
+    class DownCache(InMemoryCache):
+        async def delete_by_prefix(self, prefix):
+            raise ConnectionError("cache is down")
+
+    monkeypatch.setattr(retry, "MAX_RETRIES_IN_FLIGHT", 0)
+    registry = InMemoryModelRegistry()
+    lifecycle = ModelLifecycle(
+        model_factory=lambda: MODEL, model_registry=registry, cache=DownCache()
+    )
+    result = await lifecycle.sync(FakeClient(latest=None), tenant_id="acme")
+    assert result.changed
+    assert await registry.get("acme") == result.model_id
 
 
 @pytest.mark.asyncio

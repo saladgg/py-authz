@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Upload } from "lucide-react";
+import { Download, FileCheck, Rocket, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { DataTable } from "@/components/app/data-table";
 import { JobStatusBadge, ToneBadge } from "@/components/app/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { AnchorButton, Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -97,7 +97,7 @@ export function OnboardingWizard() {
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">1. Template</CardTitle>
+          <CardTitle>1. Template</CardTitle>
           <CardDescription>
             Start from a template that already lists this deployment&apos;s types and relations, fill
             it in, then upload or paste it.
@@ -106,15 +106,15 @@ export function OnboardingWizard() {
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
             {(["yaml", "json"] as const).map((format) => (
-              <Button
+              <AnchorButton
                 key={format}
+                href={`/api/onboarding/template?format=${format}`}
+                download
                 variant="outline"
-                size="sm"
-                nativeButton={false}
-                render={<a href={`/api/onboarding/template?format=${format}`} download />}
               >
-                <Download className="size-4" /> Download {format.toUpperCase()}
-              </Button>
+                <Download />
+                {`Download ${format.toUpperCase()}`}
+              </AnchorButton>
             ))}
           </div>
           <div className="space-y-1.5">
@@ -132,11 +132,10 @@ export function OnboardingWizard() {
             <div className="flex min-w-0 items-center gap-3">
               <Button
                 variant="outline"
-                size="sm"
                 aria-describedby="template-file-name"
                 onClick={() => fileInput.current?.click()}
               >
-                <Upload className="size-4" /> Choose file
+                <Upload /> Choose file
               </Button>
               <span
                 id="template-file-name"
@@ -157,7 +156,8 @@ export function OnboardingWizard() {
               onChange={(e) => edit(e.target.value)}
             />
           </div>
-          <Button onClick={() => handlePreview(text)} disabled={pending || !text.trim()}>
+          <Button onClick={() => handlePreview(text)} pending={pending} disabled={!text.trim()}>
+            {pending ? null : <FileCheck />}
             {pending ? "Checking…" : "Preview"}
           </Button>
         </CardContent>
@@ -190,12 +190,12 @@ function PreviewCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">2. Preview</CardTitle>
+        <CardTitle>2. Preview</CardTitle>
         <CardDescription>Nothing has been written yet.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {preview.valid ? (
-          <Alert>
+          <Alert variant="success">
             <AlertTitle>
               {creates > 0
                 ? `Ready to ${preview.tenant_exists ? "update" : "create"} ${preview.tenant_id}`
@@ -220,7 +220,7 @@ function PreviewCard({
 
         {planHash && creates + checks > 0 ? (
           <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-64 flex-1 space-y-1.5">
+            <div className="min-w-56 flex-1 space-y-1.5">
               <Label htmlFor="onboarding-reason">Reason (kept in the audit log)</Label>
               <Input
                 id="onboarding-reason"
@@ -232,7 +232,12 @@ function PreviewCard({
             </div>
             <ConfirmDialog
               triggerElement={<Button disabled={!reason.trim()} />}
-              triggerLabel={creates > 0 ? "Apply" : "Run checks"}
+              triggerLabel={
+                <>
+                  {creates > 0 ? <Rocket /> : <FileCheck />}
+                  {creates > 0 ? "Apply" : "Run checks"}
+                </>
+              }
               title={
                 creates > 0
                   ? `${preview.tenant_exists ? "Update" : "Create"} ${preview.tenant_id}?`
@@ -259,10 +264,10 @@ function PlannedActions({ actions }: { actions: OnboardingAction[] }) {
   const { changing, unchanged } = splitGroups(groupActions(actions));
   if (actions.length === 0) return null;
   return (
-    <div className="divide-y rounded-md border text-sm">
+    <div className="divide-y rounded-lg border text-sm">
       {changing.map((group) => (
         <details key={group.kind} className="px-3 py-2">
-          <summary className="cursor-pointer font-medium">
+          <summary className="cursor-pointer rounded-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {group.label}{" "}
             <span className="font-normal text-muted-foreground">{groupSummary(group)}</span>
           </summary>
@@ -271,7 +276,7 @@ function PlannedActions({ actions }: { actions: OnboardingAction[] }) {
       ))}
       {unchanged.length > 0 ? (
         <details className="px-3 py-2">
-          <summary className="cursor-pointer font-medium">
+          <summary className="cursor-pointer rounded-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             Already in place{" "}
             <span className="font-normal text-muted-foreground">
               {unchanged.map((g) => `${g.label} (${g.actions.length})`).join(", ")}
@@ -321,7 +326,7 @@ function IssueTable({ issues }: { issues: OnboardingIssue[] }) {
         },
         { header: "Line", cell: (i) => i.line ?? "—" },
         { header: "Field", cell: (i) => <code className="text-xs">{i.path || "—"}</code> },
-        { header: "Problem", className: "whitespace-normal", cell: (i) => i.message },
+        { header: "Problem", className: "sm:whitespace-normal", cell: (i) => i.message },
       ]}
       rows={rows}
       rowKey={(i) => String(i.index)}
@@ -352,8 +357,8 @@ function OnboardingJobCard({ initialJob }: { initialJob: OnboardingJob }) {
 
   return (
     <Card>
-      <CardHeader className="flex-row items-center justify-between space-y-0">
-        <CardTitle className="text-base">3. Result</CardTitle>
+      <CardHeader className="flex flex-wrap items-center justify-between">
+        <CardTitle>3. Result</CardTitle>
         <JobStatusBadge status={job.status} />
       </CardHeader>
       <CardContent className="space-y-3 text-sm" aria-live="polite">

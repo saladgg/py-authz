@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState, type ReactElement, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -35,6 +36,8 @@ interface ConfirmDialogProps {
    * `warnings` are shown as well as the success message. */
   onConfirm: () => Promise<{ success: boolean; error?: string; warnings?: string[] }>;
   successMessage?: string;
+  /** Where to go once it worked, if this page no longer makes sense. */
+  redirectTo?: string;
 }
 
 /**
@@ -53,7 +56,9 @@ export function ConfirmDialog({
   destructive = false,
   onConfirm,
   successMessage,
+  redirectTo,
 }: ConfirmDialogProps) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
 
@@ -65,6 +70,7 @@ export function ConfirmDialog({
         toast.success(successMessage ?? "Done.");
         for (const warning of result.warnings ?? []) toast.warning(warning, { duration: 15_000 });
         setOpen(false);
+        if (redirectTo) router.push(redirectTo);
       } else {
         toast.error(result.error ?? "Something went wrong.");
       }
@@ -87,8 +93,8 @@ export function ConfirmDialog({
           <Button variant="outline" onClick={() => setOpen(false)} disabled={pending}>
             Cancel
           </Button>
-          <Button variant={destructive ? "destructive" : "default"} onClick={handleConfirm} disabled={pending}>
-            {pending ? "Working…" : confirmLabel}
+          <Button variant={destructive ? "destructive" : "default"} onClick={handleConfirm} pending={pending}>
+            {confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

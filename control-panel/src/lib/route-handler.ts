@@ -3,7 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 
 import { apiFetch } from "./api";
 import { publicErrorMessage, publicErrorStatus } from "./errors";
-import { getValidSession } from "./session";
+import { getValidSessionForAction } from "./session";
 
 /**
  * Proxy one read-only GET to the control-plane API from a Route Handler
@@ -17,7 +17,7 @@ export async function proxyRead(
   path: string,
   searchParams?: Record<string, string | undefined>,
 ): Promise<Response> {
-  const session = await getValidSession();
+  const session = await getValidSessionForAction();
   if (!session) {
     return Response.json({ detail: "Session expired — please sign in again." }, { status: 401 });
   }

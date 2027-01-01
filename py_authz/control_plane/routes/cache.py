@@ -10,6 +10,7 @@ from py_authz.control_plane.deps import get_redis_cache, get_tenant_store
 from py_authz.control_plane.responses import CacheInvalidateOut, CacheStatsOut
 from py_authz.control_plane.schemas import CacheInvalidateRequest
 from py_authz.control_plane.scopes import Scope
+from py_authz.control_plane.throttle import expensive
 from py_authz.core.exceptions import InvalidAuthzRequest, TenantNotFoundError
 from py_authz.core.types import AuthzRequest
 
@@ -26,6 +27,7 @@ def _require_cache(cache: RedisCache | None) -> RedisCache:
 
 
 @router.get("/stats", response_model=CacheStatsOut, dependencies=[Depends(_require_auditor)])
+@expensive
 async def cache_stats(cache: RedisCache | None = Depends(get_redis_cache)) -> dict:
     cache = _require_cache(cache)
     return {"key_count": await cache.count_keys()}
@@ -37,6 +39,7 @@ async def cache_stats(cache: RedisCache | None = Depends(get_redis_cache)) -> di
     response_model_exclude_none=True,
     dependencies=[Depends(_require_operator)],
 )
+@expensive
 async def invalidate_cache(
     body: CacheInvalidateRequest,
     cache: RedisCache | None = Depends(get_redis_cache),
