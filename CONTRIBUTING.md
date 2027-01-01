@@ -7,7 +7,7 @@ used to live in the README's "Development" section.
 ## Setup
 
 ```bash
-make venv            # .venv with Python 3.13 (via uv)
+make venv            # .venv with Python 3.15 (via uv)
 make install-dev     # install all dependencies including dev tools
 make setup           # both of the above, plus the panel and Playwright's browser
 make dev             # API + panel with demo data: http://localhost:3001, alice/alice

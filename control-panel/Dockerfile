@@ -12,12 +12,13 @@
 # in at build time).
 # ==========================================================
 
-ARG NODE_IMAGE=node:22-alpine
+ARG NODE_IMAGE=node:26-alpine
 
 FROM ${NODE_IMAGE} AS deps
-RUN corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# Node stopped shipping corepack; install the pnpm that package.json pins.
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
 

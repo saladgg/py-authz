@@ -316,7 +316,8 @@ class KeycloakAdminClient:
         if status in (401, 403):
             raise ConfigurationError(
                 f"Keycloak refused {method} {path} ({status}): check the provisioning "
-                "client's credentials and realm-management roles"
+                "client's credentials, realm-management roles and, from Keycloak "
+                "26.8.2, kc-admin-api client scope"
             )
         if status in (400, 404, 409, 422):
             detail = _error_detail(response)

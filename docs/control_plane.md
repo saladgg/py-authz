@@ -290,7 +290,7 @@ Every route declares a pydantic response model
 are generated from them, so after changing a route's response shape run:
 
 ```bash
-make openapi   # writes control-panel/openapi.json and src/lib/api-schema.ts
+make openapi   # writes control-panel/openapi.json and src/lib/api-schema/
 ```
 
 and commit both files. CI (`make openapi-check`, `make panel-types-check`)
@@ -409,7 +409,9 @@ subjects (give each an `id`, the token's `sub`).
 Create a confidential client with only **Service accounts roles** enabled,
 and give its service account the `realm-management` roles `manage-users`,
 `view-users`, `query-groups` and `manage-realm` (Keycloak has no narrower
-role that can create realm roles). Then set:
+role that can create realm roles). From Keycloak 26.8.2, also add the
+`kc-admin-api` client scope to the client: without it, every admin call is
+refused with 401. Then set:
 
 ```bash
 export CONTROL_PLANE_KEYCLOAK_CLIENT_ID=py-authz-provisioner
@@ -474,8 +476,8 @@ administrators sign in first.
 *Otp* entry under **Users > (the user) > Credentials** and signs out their
 sessions. They set up a new one at their next sign-in. Keep two
 administrators, or one with two devices, so that nobody is locked out for
-good. Keycloak's own recovery codes are a preview feature in the version
-used here (26.0); check its documentation before relying on them.
+good. Keycloak supports recovery codes from 26.3, but the dev realm doesn't
+offer them.
 
 `alice`'s authenticator in `docker/keycloak/realm.json` has a public secret
 so that scripts and tests can sign in (`make otp`, `scripts/totp.py`).

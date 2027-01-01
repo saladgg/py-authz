@@ -94,8 +94,15 @@ test("a new user sets up an authenticator and a password", async ({ page }) => {
   await openKeycloak(page);
   await submitCredentials(page, "newcomer");
   await expect(page.getByRole("heading", { name: "Set up two-factor sign-in" })).toBeVisible();
-  await expect(page.getByRole("img", { name: /barcode/i })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Scan this with the app:" })).toBeVisible();
   await expectAccessible(page);
+  await page.screenshot({ path: test.info().outputPath("setup-1280.png"), fullPage: true });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.screenshot({ path: test.info().outputPath("setup-360.png"), fullPage: true });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.reload();
+  await expectAccessible(page);
+  await page.screenshot({ path: test.info().outputPath("setup-360-dark.png"), fullPage: true });
   await page.setViewportSize({ width: 320, height: 640 });
   await expectNoSidewaysScroll(page);
 
@@ -108,6 +115,7 @@ test("a new user sets up an authenticator and a password", async ({ page }) => {
   await page.locator("#totp").fill("000000");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByText(/That code isn't right/)).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("setup-error.png"), fullPage: true });
   await page.locator("#totp").fill(totp(secret));
   await page.locator("#userLabel").fill("Phone");
   await page.getByRole("button", { name: "Continue" }).click();
@@ -148,4 +156,5 @@ test("it fits a phone", async ({ page }) => {
   await submitCredentials(page, "alice", "wrong");
   await expect(page.getByText("Invalid username or password.")).toBeVisible();
   await expectNoSidewaysScroll(page);
+  await page.screenshot({ path: test.info().outputPath("error-320.png") });
 });

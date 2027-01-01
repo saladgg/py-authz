@@ -113,7 +113,7 @@ Key components:
 
 ## Installation
 
-Requires **Python 3.12+** (CI tests 3.12, 3.13 and 3.14).
+Requires **Python 3.12+** (CI tests 3.12 to 3.15).
 
 > **Not yet on PyPI, and this repo is currently private.** The commands
 > below are how installation will work once `py-authz` is published to
@@ -166,7 +166,7 @@ pip install "py-authz[control-plane]"
 Using [`uv`](https://github.com/astral-sh/uv) (recommended for development):
 
 ```bash
-make venv          # .venv with Python 3.13
+make venv          # .venv with Python 3.15
 make install-dev   # dev + test dependencies
 ```
 
@@ -697,7 +697,7 @@ py-authz/
 ## Development
 
 ```bash
-make venv            # .venv with Python 3.13 (via uv)
+make venv            # .venv with Python 3.15 (via uv)
 make install-dev     # install all dependencies including dev tools
 ```
 

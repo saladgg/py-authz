@@ -354,6 +354,24 @@ async def test_many_principals_are_invalidated_in_one_scan(namespace):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prefixes", "left"),
+    [
+        (["a:1", "a:12"], ["b:1"]),  # one starts with the other
+        (["a:12", "b:"], ["a:1"]),  # nothing in common
+    ],
+)
+async def test_several_prefixes_delete_all_and_only_their_keys(prefixes, left):
+    cache = RedisCache(client=FakeRedis())
+    for key in ("a:1", "a:12", "b:1"):
+        await cache.set(key, True, 60)
+
+    await cache.delete_by_prefixes(prefixes)
+
+    assert [k for k in ("a:1", "a:12", "b:1") if await cache.get(k) is not None] == left
+
+
+@pytest.mark.asyncio
 async def test_principals_are_invalidated_one_by_one_without_a_bulk_delete():
     class PrefixCache(PlainCache):
         async def delete_by_prefix(self, prefix):

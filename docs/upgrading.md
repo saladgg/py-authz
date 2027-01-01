@@ -6,6 +6,16 @@ break or surprise an existing deployment. Newest first.
 
 ## Unreleased
 
+- **Keycloak 26.8.2 and later refuse the onboarding client with 401** until
+  you add the `kc-admin-api` client scope to it. Do that as part of the
+  Keycloak upgrade. The bundled dev realm has it.
+- **The dev stack moves to Keycloak 26.8.4, OpenFGA 1.23.1, Redis 8.12.2 and
+  Postgres 16.16.** The next `make services-up` recreates the containers and
+  discards the dev Keycloak's data. Postgres keeps its data.
+- **Python 3.15 is supported**, and is what the reference API image runs on.
+  3.12 is still the minimum.
+- **The control panel needs Node 26** (also in its reference image) and is
+  built with pnpm 12.
 - **Revokes can no longer be undone by a check already in progress.**
   `RedisCache` now needs a client with `eval` (Lua scripts) and keeps one
   extra key, `version:<prefix>`. If you restrict Redis by ACL, allow both.
@@ -111,7 +121,7 @@ break or surprise an existing deployment. Newest first.
 - **docker-compose: OpenFGA now persists to Postgres, and Postgres uses a
   named volume** (REL3-23). Data in the old anonymous volume isn't
   carried over: after `docker compose down`, re-run `examples/seed.py`
-  and re-create the RBAC store. Keycloak is pinned to 26.0.8.
+  and re-create the RBAC store. Keycloak is pinned.
 - **Schema migrations are versioned** (REL3-10). `apply_schema()` records
   each file in a new `schema_migrations` table and runs it only once,
   under an advisory lock. On an existing database, the first run re-runs

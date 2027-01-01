@@ -25,6 +25,7 @@ loop while a `SyncAuthz` wraps it — the same loop-affinity rule applies.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
 from collections.abc import Coroutine
 from typing import Any, TypeVar
@@ -164,7 +165,7 @@ class SyncAuthz:
     def __getattr__(self, name: str):
         """Any other `Authz` coroutine method, made blocking."""
         attr = getattr(self._authz, name)
-        if not asyncio.iscoroutinefunction(attr):
+        if not inspect.iscoroutinefunction(attr):
             return attr
 
         def blocking(*args, **kwargs):

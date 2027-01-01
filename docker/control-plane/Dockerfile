@@ -15,8 +15,8 @@
 # image (or build FROM it) and set CONTROL_PLANE_MODEL_MODULE.
 # ==========================================================
 
-ARG PYTHON_IMAGE=python:3.13-slim-bookworm
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.10.9
+ARG PYTHON_IMAGE=python:3.15-slim-trixie
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0
 
 FROM ${UV_IMAGE} AS uv
 
