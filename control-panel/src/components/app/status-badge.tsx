@@ -1,46 +1,59 @@
+import { Ban, Check, CircleDashed, LoaderCircle, TriangleAlert, X } from "lucide-react";
+
 import { Badge } from "@/components/ui/badge";
 
 type Tone = "success" | "warning" | "danger" | "neutral" | "info";
+type Icon = React.ComponentType<{ className?: string }>;
 
 const TONE_CLASSES: Record<Tone, string> = {
-  success: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
-  warning: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
-  danger: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300",
-  info: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300",
+  success: "border-success/25 bg-success/10 text-success",
+  warning: "border-warning/30 bg-warning/10 text-warning",
+  danger: "border-destructive/25 bg-destructive/8 text-destructive",
+  info: "border-info/25 bg-info/10 text-info",
   neutral: "bg-muted text-muted-foreground",
 };
 
-export function ToneBadge({ label, tone }: { label: string; tone: Tone }) {
+/** Colour is never the only sign: every badge says what it means, and the
+ * ones that are a state have an icon too. */
+export function ToneBadge({ label, tone, icon: Icon }: { label: string; tone: Tone; icon?: Icon }) {
   return (
     <Badge variant="outline" className={TONE_CLASSES[tone]}>
+      {Icon ? <Icon /> : null}
       {label}
     </Badge>
   );
 }
 
 export function AllowedBadge({ allowed }: { allowed: boolean }) {
-  return <ToneBadge label={allowed ? "Allowed" : "Denied"} tone={allowed ? "success" : "danger"} />;
+  return allowed ? (
+    <ToneBadge label="Allowed" tone="success" icon={Check} />
+  ) : (
+    <ToneBadge label="Denied" tone="danger" icon={X} />
+  );
 }
 
+const Spinner = ({ className }: { className?: string }) => (
+  <LoaderCircle className={`animate-spin ${className ?? ""}`} />
+);
+
+const JOB_STATUSES: Record<string, { label: string; tone: Tone; icon: Icon }> = {
+  succeeded: { label: "Succeeded", tone: "success", icon: Check },
+  partial: { label: "Partly failed", tone: "warning", icon: TriangleAlert },
+  failed: { label: "Failed", tone: "danger", icon: X },
+  cancelled: { label: "Cancelled", tone: "danger", icon: Ban },
+  running: { label: "Running", tone: "info", icon: Spinner },
+  pending: { label: "Waiting", tone: "neutral", icon: CircleDashed },
+};
+
 export function JobStatusBadge({ status }: { status: string }) {
-  const tone: Tone =
-    status === "succeeded"
-      ? "success"
-      : status === "failed" || status === "cancelled"
-        ? "danger"
-        : status === "partial"
-          ? "warning"
-          : status === "running"
-            ? "info"
-            : "neutral";
-  return <ToneBadge label={status} tone={tone} />;
+  return <ToneBadge {...(JOB_STATUSES[status] ?? { label: status, tone: "neutral" })} />;
 }
 
 export function RevokedBadge({ revokedAt }: { revokedAt: string | null }) {
   return revokedAt ? (
-    <ToneBadge label="Revoked" tone="danger" />
+    <ToneBadge label="Revoked" tone="neutral" icon={Ban} />
   ) : (
-    <ToneBadge label="Active" tone="success" />
+    <ToneBadge label="Active" tone="success" icon={Check} />
   );
 }
 

@@ -2,7 +2,7 @@ import "server-only";
 
 import { apiFetch } from "./api";
 import { load } from "./load";
-import type { ListResponse, Operator } from "./types";
+import type { ListResponse, Operator, ServiceAccount } from "./types";
 
 /** The API's per-request cap (`MAX_PAGE_SIZE`). */
 const PAGE = 500;
@@ -26,4 +26,16 @@ export async function loadOperatorEmails(): Promise<Map<string, string>> {
     if (page.data.items.length < PAGE) break;
   }
   return emails;
+}
+
+/** `loadOperatorEmails()` plus service accounts' names, by principal ID. */
+export async function loadPrincipalNames(): Promise<Map<string, string>> {
+  const [names, accounts] = await Promise.all([
+    loadOperatorEmails(),
+    load(apiFetch<ListResponse<ServiceAccount>>("/api/v1/service-accounts")),
+  ]);
+  if (accounts.ok) {
+    for (const a of accounts.data.items) names.set(`service_account:${a.id}`, a.name);
+  }
+  return names;
 }

@@ -1,90 +1,71 @@
 "use client";
 
+import { ListFilter, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useId, useState } from "react";
+import { useState, useTransition } from "react";
 
+import { Field, SelectField } from "@/components/app/field";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-const ALLOWED_OPTIONS = [
+const DECISIONS = [
   { value: "any", label: "Allowed or denied" },
   { value: "true", label: "Allowed only" },
   { value: "false", label: "Denied only" },
 ];
+const FIELDS = ["tenant_id", "user_id", "action", "resource"] as const;
 
 export function AuditFilterBar() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const [pending, startTransition] = useTransition();
 
-  const [tenantId, setTenantId] = useState(searchParams.get("tenant_id") ?? "");
-  const [userId, setUserId] = useState(searchParams.get("user_id") ?? "");
-  const [action, setAction] = useState(searchParams.get("action") ?? "");
-  const [resource, setResource] = useState(searchParams.get("resource") ?? "");
+  const [values, setValues] = useState(
+    () => Object.fromEntries(FIELDS.map((f) => [f, searchParams.get(f) ?? ""])) as Record<(typeof FIELDS)[number], string>,
+  );
   const [allowed, setAllowed] = useState(searchParams.get("allowed") ?? "any");
+  const filtered = [...FIELDS, "allowed"].some((f) => searchParams.get(f));
+
+  const field = (name: (typeof FIELDS)[number]) => ({
+    value: values[name],
+    onChange: (value: string) => setValues((prev) => ({ ...prev, [name]: value })),
+  });
 
   function applyFilters() {
     const params = new URLSearchParams();
-    if (tenantId) params.set("tenant_id", tenantId);
-    if (userId) params.set("user_id", userId);
-    if (action) params.set("action", action);
-    if (resource) params.set("resource", resource);
+    for (const name of FIELDS) if (values[name].trim()) params.set(name, values[name].trim());
     if (allowed !== "any") params.set("allowed", allowed);
-    router.push(`/audit?${params.toString()}`);
+    startTransition(() => router.push(params.size ? `/audit?${params}` : "/audit"));
   }
 
   return (
-    <div className="flex flex-wrap items-end gap-2 rounded-md border p-3">
-      <Field label="Tenant ID" value={tenantId} onChange={setTenantId} placeholder="acme-corp" />
-      <Field label="User ID" value={userId} onChange={setUserId} placeholder="user:alice" />
-      <Field label="Action" value={action} onChange={setAction} placeholder="viewer" />
-      <Field label="Resource" value={resource} onChange={setResource} placeholder="document:roadmap" />
-      <div className="grid gap-1">
-        <label htmlFor="audit-decision" className="text-xs font-medium text-muted-foreground">
-          Decision
-        </label>
-        <Select value={allowed} onValueChange={(value) => setAllowed(value ?? "any")}>
-          <SelectTrigger id="audit-decision" className="w-44">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ALLOWED_OPTIONS.map((o) => (
-              <SelectItem key={o.value} value={o.value}>
-                {o.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+    <form
+      role="search"
+      aria-label="Filter the audit log"
+      onSubmit={(e) => {
+        e.preventDefault();
+        applyFilters();
+      }}
+      className="space-y-4 rounded-lg border bg-card p-4"
+    >
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Field label="Tenant ID" {...field("tenant_id")} placeholder="acme-corp" />
+        <Field label="User ID" {...field("user_id")} placeholder="user:alice" />
+        <Field label="Action" {...field("action")} placeholder="viewer" />
+        <Field label="Resource" {...field("resource")} placeholder="document:roadmap" />
+        <SelectField label="Decision" value={allowed} onChange={setAllowed} options={DECISIONS} />
       </div>
-      <Button onClick={applyFilters}>Filter</Button>
-    </div>
-  );
-}
-
-function Field({
-  label,
-  value,
-  onChange,
-  placeholder,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder: string;
-}) {
-  const id = useId();
-  return (
-    <div className="grid gap-1">
-      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
-        {label}
-      </label>
-      <Input
-        id={id}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        className="w-44"
-      />
-    </div>
+      <div className="flex gap-2">
+        <Button type="submit" pending={pending}>
+          {pending ? null : <ListFilter />}
+          Filter
+        </Button>
+        {filtered ? (
+          <Button variant="ghost" onClick={() => startTransition(() => router.push("/audit"))}>
+            <X />
+            Clear filters
+          </Button>
+        ) : null}
+      </div>
+    </form>
   );
 }

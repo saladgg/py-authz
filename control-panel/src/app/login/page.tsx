@@ -1,9 +1,12 @@
-import { ShieldCheck } from "lucide-react";
-import Link from "next/link";
+import { LogIn } from "lucide-react";
+import type { Metadata } from "next";
 
+import { BrandMark } from "@/components/app/brand";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { AnchorButton } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+export const metadata: Metadata = { title: "Sign in" };
 
 const ERROR_MESSAGES: Record<string, string> = {
   state_mismatch: "Login session expired or was tampered with — please try again.",
@@ -23,11 +26,11 @@ export default async function LoginPage({
     : null;
 
   return (
-    <div className="flex flex-1 items-center justify-center p-4">
+    <main className="flex flex-1 items-center justify-center p-4">
       <Card className="w-full max-w-sm">
-        <CardHeader className="items-center text-center">
-          <ShieldCheck className="mb-2 size-8 text-primary" />
-          <CardTitle>py-authz control panel</CardTitle>
+        <CardHeader className="justify-items-center text-center">
+          <BrandMark className="mb-2 size-11 rounded-xl" />
+          <CardTitle level="h1" className="text-lg">py-authz control panel</CardTitle>
           <CardDescription>Sign in with your operator identity to continue.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -37,11 +40,13 @@ export default async function LoginPage({
               <AlertDescription>{message}</AlertDescription>
             </Alert>
           ) : null}
-          <Button size="lg" render={<Link href="/api/auth/login" />}>
+          {/* Not a <Link>: prefetching this would start a sign-in. */}
+          <AnchorButton href="/api/auth/login" size="lg">
+            <LogIn />
             Sign in
-          </Button>
+          </AnchorButton>
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }

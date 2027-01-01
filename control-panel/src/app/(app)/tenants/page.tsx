@@ -1,3 +1,5 @@
+import { Building2, FileUp, Network, ScrollText } from "lucide-react";
+import type { Metadata } from "next";
 import Link from "next/link";
 
 import { CreateTenantDialog } from "@/components/app/create-tenant-dialog";
@@ -5,10 +7,12 @@ import { DataTable } from "@/components/app/data-table";
 import { LoadError } from "@/components/app/load-error";
 import { PageHeader } from "@/components/app/page-header";
 import { Pagination } from "@/components/app/pagination";
-import { Button } from "@/components/ui/button";
+import { LinkButton } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
 import type { TenantList } from "@/lib/types";
+
+export const metadata: Metadata = { title: "Tenants" };
 
 const PAGE_SIZE = 50;
 
@@ -23,7 +27,7 @@ export default async function TenantsPage({
   );
 
   return (
-    <div>
+    <div className="space-y-6">
       <PageHeader
         title="Tenants"
         description={
@@ -33,9 +37,10 @@ export default async function TenantsPage({
         }
         actions={
           <>
-            <Button variant="outline" render={<Link href="/onboarding" />}>
+            <LinkButton variant="outline" href="/onboarding">
+              <FileUp />
               Onboard from template
-            </Button>
+            </LinkButton>
             <CreateTenantDialog />
           </>
         }
@@ -47,25 +52,46 @@ export default async function TenantsPage({
             columns={[
               {
                 header: "Tenant ID",
-                cell: (tenantId: string) => <span className="font-medium">{tenantId}</span>,
+                cell: (tenantId: string) => (
+                  <Link
+                    href={`/tenants/${encodeURIComponent(tenantId)}`}
+                    className="rounded-sm font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                  >
+                    {tenantId}
+                  </Link>
+                ),
               },
               {
-                header: "",
-                className: "text-right",
+                header: "Actions",
+                actions: true,
                 cell: (tenantId: string) => (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    render={<Link href={`/tenants/${encodeURIComponent(tenantId)}`} />}
-                  >
-                    View
-                  </Button>
+                  <div className="flex flex-wrap justify-end gap-1">
+                    <LinkButton
+                      variant="ghost"
+                      size="sm"
+                      href={`/explorer?tenant_id=${encodeURIComponent(tenantId)}`}
+                      aria-label={`Relationships in ${tenantId}`}
+                    >
+                      <Network />
+                      Relationships
+                    </LinkButton>
+                    <LinkButton
+                      variant="ghost"
+                      size="sm"
+                      href={`/audit?tenant_id=${encodeURIComponent(tenantId)}`}
+                      aria-label={`Audit log of ${tenantId}`}
+                    >
+                      <ScrollText />
+                      Audit log
+                    </LinkButton>
+                  </div>
                 ),
               },
             ]}
             rows={result.data.items}
             rowKey={(tenantId) => tenantId}
-            emptyMessage="No tenants yet — provision one to get started."
+            emptyIcon={Building2}
+            emptyMessage="No tenants yet. Onboard one from a template, or create an empty one."
           />
           <Pagination
             basePath="/tenants"

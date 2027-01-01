@@ -9,7 +9,7 @@ const background = (page: Page) =>
 
 async function expectNoSidewaysScroll(page: Page) {
   expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
   ).toBeLessThanOrEqual(0);
 }
 

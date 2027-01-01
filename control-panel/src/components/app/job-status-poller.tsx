@@ -20,9 +20,9 @@ export function JobStatusPoller({ initialJob }: { initialJob: MigrationJob }) {
 
   return (
     <Card>
-      <CardHeader className="flex-row items-center justify-between space-y-0">
-        <CardTitle className="text-base">
-          Job <code className="text-xs">{job.id}</code>
+      <CardHeader className="flex flex-wrap items-center justify-between">
+        <CardTitle>
+          Job <code className="text-xs font-normal wrap-anywhere">{job.id}</code>
         </CardTitle>
         <JobStatusBadge status={job.status} />
       </CardHeader>
@@ -37,7 +37,7 @@ export function JobStatusPoller({ initialJob }: { initialJob: MigrationJob }) {
         ) : null}
         {Object.keys(succeeded).length > 0 ? (
           <p>
-            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+            <span className="font-medium text-success">
               {Object.keys(succeeded).length} succeeded:
             </span>{" "}
             {Object.entries(succeeded)
@@ -47,7 +47,7 @@ export function JobStatusPoller({ initialJob }: { initialJob: MigrationJob }) {
         ) : null}
         {Object.keys(failed).length > 0 ? (
           <p>
-            <span className="font-medium text-red-700 dark:text-red-400">
+            <span className="font-medium text-destructive">
               {Object.keys(failed).length} failed:
             </span>{" "}
             {Object.entries(failed)
@@ -56,7 +56,7 @@ export function JobStatusPoller({ initialJob }: { initialJob: MigrationJob }) {
           </p>
         ) : null}
         {job.result?.error ? (
-          <p className="text-red-700 dark:text-red-400">{String(job.result.error)}</p>
+          <p className="text-destructive">{String(job.result.error)}</p>
         ) : null}
       </CardContent>
     </Card>

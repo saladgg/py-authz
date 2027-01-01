@@ -1,6 +1,6 @@
-import Link from "next/link";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import { Button, LinkButton } from "@/components/ui/button";
 
 /**
  * Offset pagination links (DX3-14). With a server `total` it shows
@@ -39,7 +39,7 @@ export function Pagination({
 
   return (
     <nav aria-label="Pagination" className="mt-4 flex items-center justify-between gap-2">
-      <PageLink href={href(Math.max(0, offset - pageSize))} enabled={hasPrevious}>
+      <PageLink back href={href(Math.max(0, offset - pageSize))} enabled={hasPrevious}>
         Previous
       </PageLink>
       <p className="text-sm text-muted-foreground">
@@ -78,7 +78,7 @@ export function CursorPagination({
   };
   return (
     <nav aria-label="Pagination" className="mt-4 flex items-center justify-between gap-2">
-      <PageLink href={href(null)} enabled={!atStart}>
+      <PageLink back href={href(null)} enabled={!atStart}>
         Newest
       </PageLink>
       <PageLink href={href(nextCursor)} enabled={nextCursor !== null}>
@@ -88,17 +88,31 @@ export function CursorPagination({
   );
 }
 
-function PageLink({ href, enabled, children }: { href: string; enabled: boolean; children: string }) {
-  if (!enabled) {
-    return (
-      <Button variant="outline" size="sm" disabled>
-        {children}
-      </Button>
-    );
-  }
-  return (
-    <Button variant="outline" size="sm" render={<Link href={href} />}>
+function PageLink({
+  href,
+  enabled,
+  back = false,
+  children,
+}: {
+  href: string;
+  enabled: boolean;
+  back?: boolean;
+  children: string;
+}) {
+  const content = (
+    <>
+      {back ? <ChevronLeft /> : null}
       {children}
+      {back ? null : <ChevronRight />}
+    </>
+  );
+  return enabled ? (
+    <LinkButton variant="outline" size="sm" href={href}>
+      {content}
+    </LinkButton>
+  ) : (
+    <Button variant="outline" size="sm" disabled>
+      {content}
     </Button>
   );
 }

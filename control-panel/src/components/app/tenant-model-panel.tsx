@@ -1,11 +1,13 @@
 "use client";
 
+import { Eye, History, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { DataTable } from "@/components/app/data-table";
 import { PrincipalName } from "@/components/app/principal-name";
+import { Timestamp } from "@/components/app/timestamp";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { rollbackModel, syncModel } from "@/lib/actions";
@@ -20,10 +22,10 @@ interface TenantModelPanelProps {
 
 export function TenantModelPanel({ tenantId, history, emails }: TenantModelPanelProps) {
   const [dryRunResult, setDryRunResult] = useState<DryRunResult | null>(null);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"preview" | "sync" | null>(null);
 
   async function handleDryRun() {
-    setPending(true);
+    setPending("preview");
     setDryRunResult(null);
     try {
       const result = await syncModel(tenantId, true);
@@ -33,12 +35,12 @@ export function TenantModelPanel({ tenantId, history, emails }: TenantModelPanel
         toast.error(result.error);
       }
     } finally {
-      setPending(false);
+      setPending(null);
     }
   }
 
   async function handleSync() {
-    setPending(true);
+    setPending("sync");
     try {
       const result = await syncModel(tenantId, false);
       if (result.success) {
@@ -49,23 +51,25 @@ export function TenantModelPanel({ tenantId, history, emails }: TenantModelPanel
         toast.error(result.error);
       }
     } finally {
-      setPending(false);
+      setPending(null);
     }
   }
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={handleDryRun} disabled={pending}>
+        <Button variant="outline" onClick={handleDryRun} pending={pending === "preview"} disabled={pending !== null}>
+          {pending === "preview" ? null : <Eye />}
           Preview (dry run)
         </Button>
-        <Button size="sm" onClick={handleSync} disabled={pending}>
+        <Button onClick={handleSync} pending={pending === "sync"} disabled={pending !== null}>
+          {pending === "sync" ? null : <RefreshCw />}
           Sync now
         </Button>
       </div>
 
       {dryRunResult ? (
-        <Alert>
+        <Alert variant={dryRunResult.would_change[tenantId] ? "warning" : "success"}>
           <AlertTitle>Dry-run preview</AlertTitle>
           <AlertDescription>
             {dryRunResult.would_change[tenantId]
@@ -76,19 +80,19 @@ export function TenantModelPanel({ tenantId, history, emails }: TenantModelPanel
       ) : null}
 
       <div>
-        <h3 className="mb-2 text-sm font-semibold">Version history</h3>
+        <h3 className="mt-6 mb-3 text-sm font-semibold">Version history</h3>
         <DataTable
           columns={[
             {
               header: "Recorded",
-              cell: (v: ModelVersion) => new Date(v.created_at).toLocaleString(),
+              cell: (v: ModelVersion) => <Timestamp value={v.created_at} />,
             },
             { header: "Model ID", cell: (v: ModelVersion) => <code className="text-xs">{v.model_id}</code> },
-            { header: "Change summary", cell: (v: ModelVersion) => v.change_summary ?? "—" },
+            { header: "Change summary", className: "sm:whitespace-normal", cell: (v: ModelVersion) => v.change_summary ?? "—" },
             { header: "By", cell: (v: ModelVersion) => <PrincipalName id={v.created_by} emails={emails} /> },
             {
-              header: "",
-              className: "text-right",
+              header: "Actions",
+              actions: true,
               cell: (v: ModelVersion) => (
                 <ConfirmDialog
                   triggerElement={<Button variant="outline" size="sm" />}
@@ -105,6 +109,7 @@ export function TenantModelPanel({ tenantId, history, emails }: TenantModelPanel
           ]}
           rows={history}
           rowKey={(v) => String(v.id)}
+          emptyIcon={History}
           emptyMessage="No recorded syncs yet for this tenant."
         />
       </div>

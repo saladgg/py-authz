@@ -18,6 +18,12 @@ actually use it day to day — see [§8](#8-the-nextjs-frontend) and
 half of the backend walkthrough below is
 [`examples/14_control_plane_api.py`](../examples/14_control_plane_api.py).
 
+**Just want to look around?** `make setup`, then `make dev`, starts
+everything with demo data at `http://localhost:3001` (sign in as
+`alice`/`alice`); see
+[`../control-panel/README.md`](../control-panel/README.md#running-it).
+The steps below set up your own instead.
+
 ---
 
 ## 1. Install

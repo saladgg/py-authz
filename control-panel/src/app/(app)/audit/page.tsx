@@ -1,5 +1,5 @@
-import { Download } from "lucide-react";
-import Link from "next/link";
+import { Download, ScrollText } from "lucide-react";
+import type { Metadata } from "next";
 
 import { AuditDetailDialog } from "@/components/app/audit-detail-dialog";
 import { AuditFilterBar } from "@/components/app/audit-filter-bar";
@@ -7,11 +7,16 @@ import { AllowedBadge } from "@/components/app/status-badge";
 import { DataTable } from "@/components/app/data-table";
 import { PageHeader } from "@/components/app/page-header";
 import { CursorPagination } from "@/components/app/pagination";
-import { Button } from "@/components/ui/button";
+import { AnchorButton } from "@/components/ui/button";
+import { Timestamp } from "@/components/app/timestamp";
+import { PrincipalName } from "@/components/app/principal-name";
 import { LoadError } from "@/components/app/load-error";
 import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
+import { loadPrincipalNames } from "@/lib/operators";
 import type { AuditLogEntry, AuditLogPage } from "@/lib/types";
+
+export const metadata: Metadata = { title: "Audit Log" };
 
 const PAGE_SIZE = 50;
 
@@ -26,8 +31,8 @@ export default async function AuditLogPage({
   // REL3-15 keyset paging: `cursor` is the previous page's `next_cursor`.
   const cursor = params.cursor || undefined;
 
-  const result = await load(
-    apiFetch<AuditLogPage>("/api/v1/audit-logs", {
+  const [result, names] = await Promise.all([
+    load(apiFetch<AuditLogPage>("/api/v1/audit-logs", {
       searchParams: {
         tenant_id: params.tenant_id,
         user_id: params.user_id,
@@ -37,8 +42,9 @@ export default async function AuditLogPage({
         limit: PAGE_SIZE,
         cursor,
       },
-    }),
-  );
+    })),
+    loadPrincipalNames(),
+  ]);
   const entries: AuditLogEntry[] = result.ok ? result.data.items : [];
 
   const exportQuery = new URLSearchParams(
@@ -46,35 +52,35 @@ export default async function AuditLogPage({
   ).toString();
 
   return (
-    <div>
+    <div className="space-y-6">
       <PageHeader
         title="Audit Log"
         description="Every authorization decision, grant, and revoke this deployment has logged."
         actions={
+          // Not <Link>s: prefetching would run the whole export.
           <>
-            <Button
+            <AnchorButton
+              href={`/api/export/audit-logs?format=csv&${exportQuery}`}
+              download
               variant="outline"
-              size="sm"
-              render={<Link href={`/api/export/audit-logs?format=csv&${exportQuery}`} />}
             >
-              <Download className="size-4" />
-              CSV
-            </Button>
-            <Button
+              <Download />
+              Export CSV
+            </AnchorButton>
+            <AnchorButton
+              href={`/api/export/audit-logs?format=json&${exportQuery}`}
+              download
               variant="outline"
-              size="sm"
-              render={<Link href={`/api/export/audit-logs?format=json&${exportQuery}`} />}
             >
-              <Download className="size-4" />
-              JSON
-            </Button>
+              <Download />
+              Export JSON
+            </AnchorButton>
           </>
         }
       />
 
-      <div className="mb-4">
-        <AuditFilterBar />
-      </div>
+      {/* Keyed, so "Clear" and links here with other filters refill it. */}
+      <AuditFilterBar key={exportQuery} />
 
       {!result.ok ? (
         <LoadError
@@ -88,22 +94,25 @@ export default async function AuditLogPage({
             columns={[
               {
                 header: "Timestamp",
-                cell: (e: AuditLogEntry) => new Date(e.timestamp).toLocaleString(),
+                cell: (e: AuditLogEntry) => <Timestamp value={e.timestamp} />,
               },
               { header: "Tenant", cell: (e: AuditLogEntry) => e.tenant_id ?? "—" },
-              { header: "User", cell: (e: AuditLogEntry) => e.user_id },
+              { header: "User", cell: (e: AuditLogEntry) => <PrincipalName id={e.user_id} emails={names} /> },
               { header: "Action", cell: (e: AuditLogEntry) => <code className="text-xs">{e.action}</code> },
               { header: "Resource", cell: (e: AuditLogEntry) => <code className="text-xs">{e.resource}</code> },
               { header: "Decision", cell: (e: AuditLogEntry) => <AllowedBadge allowed={e.allowed} /> },
               {
-                header: "",
-                className: "text-right",
-                cell: (e: AuditLogEntry) => <AuditDetailDialog entry={e} />,
+                header: "Details",
+                actions: true,
+                cell: (e: AuditLogEntry) => <AuditDetailDialog entry={e} name={names.get(e.user_id)} />,
               },
             ]}
             rows={entries}
             rowKey={(e) => String(e.id)}
-            emptyMessage="No audit events match these filters."
+            emptyIcon={ScrollText}
+            emptyMessage={
+              exportQuery ? "No audit events match these filters." : "Nothing has been logged yet."
+            }
           />
 
           <CursorPagination

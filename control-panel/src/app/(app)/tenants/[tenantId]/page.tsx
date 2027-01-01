@@ -1,9 +1,10 @@
-import Link from "next/link";
+import { Network, RefreshCw, ScrollText, Trash2 } from "lucide-react";
+import type { Metadata } from "next";
 
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { PageHeader } from "@/components/app/page-header";
 import { TenantModelPanel } from "@/components/app/tenant-model-panel";
-import { Button } from "@/components/ui/button";
+import { Button, LinkButton } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { deprovisionTenant, provisionTenant } from "@/lib/actions";
 import { LoadError } from "@/components/app/load-error";
@@ -11,6 +12,14 @@ import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
 import { loadOperatorEmails } from "@/lib/operators";
 import type { ListResponse, ModelVersion, Tenant } from "@/lib/types";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string }>;
+}): Promise<Metadata> {
+  return { title: (await params).tenantId };
+}
 
 export default async function TenantDetailPage({
   params,
@@ -28,20 +37,42 @@ export default async function TenantDetailPage({
   const tenant = tenantResult.ok ? tenantResult.data : null;
 
   return (
-    <div>
+    <div className="space-y-6">
       <PageHeader
+        parent={{ href: "/tenants", label: "Tenants" }}
         title={tenantId}
-        description={tenant ? `Store ID: ${tenant.store_id}` : undefined}
+        description={
+          tenant ? (
+            <>
+              Store ID: <code className="text-xs wrap-anywhere">{tenant.store_id}</code>
+            </>
+          ) : undefined
+        }
         actions={
+          !tenantResult.ok && [403, 404].includes(tenantResult.status) ? null : (
           <>
-            <form action={async () => { "use server"; await provisionTenant(tenantId); }}>
-              <Button type="submit" variant="outline" size="sm">
-                Re-provision
-              </Button>
-            </form>
             <ConfirmDialog
-              triggerElement={<Button variant="destructive" size="sm" />}
-              triggerLabel="Deprovision"
+              triggerElement={<Button variant="outline" />}
+              triggerLabel={
+                <>
+                  <RefreshCw />
+                  Re-provision
+                </>
+              }
+              title={`Re-provision ${tenantId}?`}
+              description="Creates this tenant's OpenFGA store if it is missing. A store that is already there is kept, with its data."
+              confirmLabel="Re-provision"
+              onConfirm={provisionTenant.bind(null, tenantId)}
+              successMessage="Tenant provisioned."
+            />
+            <ConfirmDialog
+              triggerElement={<Button variant="destructive-outline" />}
+              triggerLabel={
+                <>
+                  <Trash2 />
+                  Deprovision
+                </>
+              }
               title={`Deprovision ${tenantId}?`}
               description="This permanently deletes the real OpenFGA store and this tenant's records, along with the Keycloak groups and roles onboarding created for it. Accounts are kept. This cannot be undone."
               confirmLabel="Deprovision"
@@ -50,8 +81,10 @@ export default async function TenantDetailPage({
               // Component, and React refuses to pass it a plain function.
               onConfirm={deprovisionTenant.bind(null, tenantId)}
               successMessage="Tenant deprovisioned."
+              redirectTo="/tenants"
             />
           </>
+          )
         }
       />
 
@@ -64,27 +97,20 @@ export default async function TenantDetailPage({
         />
       ) : (
         <div className="space-y-6">
-          <div className="flex gap-2 text-sm">
-            <Button
-              variant="link"
-              className="h-auto p-0"
-              render={<Link href={`/explorer?tenant_id=${encodeURIComponent(tenantId)}`} />}
-            >
-              Relationship explorer for this tenant →
-            </Button>
-            <span className="text-muted-foreground">·</span>
-            <Button
-              variant="link"
-              className="h-auto p-0"
-              render={<Link href={`/audit?tenant_id=${encodeURIComponent(tenantId)}`} />}
-            >
-              Audit log for this tenant →
-            </Button>
+          <div className="flex flex-wrap gap-2">
+            <LinkButton variant="outline" href={`/explorer?tenant_id=${encodeURIComponent(tenantId)}`}>
+              <Network />
+              Relationships
+            </LinkButton>
+            <LinkButton variant="outline" href={`/audit?tenant_id=${encodeURIComponent(tenantId)}`}>
+              <ScrollText />
+              Audit log
+            </LinkButton>
           </div>
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Authorization model</CardTitle>
+              <CardTitle>Authorization model</CardTitle>
             </CardHeader>
             <CardContent>
               {historyResult.ok ? null : (

@@ -1,13 +1,19 @@
+import { FileUp } from "lucide-react";
+import type { Metadata } from "next";
+
 import { DataTable } from "@/components/app/data-table";
 import { LoadError } from "@/components/app/load-error";
 import { OnboardingWizard } from "@/components/app/onboarding-wizard";
-import { PageHeader } from "@/components/app/page-header";
+import { PageHeader, Section } from "@/components/app/page-header";
 import { PrincipalName } from "@/components/app/principal-name";
 import { JobStatusBadge } from "@/components/app/status-badge";
+import { Timestamp } from "@/components/app/timestamp";
 import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
 import { loadOperatorEmails } from "@/lib/operators";
 import type { ListResponse, OnboardingJob } from "@/lib/types";
+
+export const metadata: Metadata = { title: "Onboarding" };
 
 export default async function OnboardingPage() {
   const [jobs, emails] = await Promise.all([
@@ -28,8 +34,7 @@ export default async function OnboardingPage() {
       {jobs.ok ? (
         <>
           <OnboardingWizard />
-          <div>
-            <h2 className="mb-2 text-sm font-semibold">Recent onboardings</h2>
+          <Section title="Recent onboardings">
             <DataTable
               columns={[
                 {
@@ -41,17 +46,18 @@ export default async function OnboardingPage() {
                 { header: "Status", cell: (j) => <JobStatusBadge status={j.status} /> },
                 {
                   header: "Reason",
-                  className: "whitespace-normal",
+                  className: "sm:whitespace-normal",
                   cell: (j) => String(j.params?.reason ?? "—"),
                 },
-                { header: "Started", cell: (j) => new Date(j.created_at).toLocaleString() },
+                { header: "Started", cell: (j) => <Timestamp value={j.created_at} /> },
                 { header: "Initiated by", cell: (j) => <PrincipalName id={j.initiated_by} emails={emails} /> },
               ]}
               rows={jobs.data.items}
               rowKey={(j) => j.id}
+              emptyIcon={FileUp}
               emptyMessage="No tenant has been onboarded from a template yet."
             />
-          </div>
+          </Section>
         </>
       ) : (
         <LoadError

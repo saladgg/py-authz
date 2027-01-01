@@ -1,3 +1,6 @@
+import { KeyRound } from "lucide-react";
+import type { Metadata } from "next";
+
 import { Badge } from "@/components/ui/badge";
 import { CreateServiceAccountDialog } from "@/components/app/create-service-account-dialog";
 import { DataTable } from "@/components/app/data-table";
@@ -6,9 +9,12 @@ import { PrincipalName } from "@/components/app/principal-name";
 import { ServiceAccountRowActions } from "@/components/app/service-account-row-actions";
 import { RevokedBadge } from "@/components/app/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Timestamp } from "@/components/app/timestamp";
 import { ApiError, apiFetch } from "@/lib/api";
 import { loadOperatorEmails } from "@/lib/operators";
 import type { ListResponse, ServiceAccount } from "@/lib/types";
+
+export const metadata: Metadata = { title: "Service Accounts" };
 
 export default async function ServiceAccountsPage() {
   let accounts: ServiceAccount[] = [];
@@ -28,7 +34,7 @@ export default async function ServiceAccountsPage() {
   const emails = await loadingEmails;
 
   return (
-    <div>
+    <div className="space-y-6">
       <PageHeader
         title="Service Accounts"
         description="Machine identities for automation — CI pipelines, backing services."
@@ -43,14 +49,19 @@ export default async function ServiceAccountsPage() {
       ) : (
         <DataTable
           columns={[
-            { header: "Name", cell: (a: ServiceAccount) => <span className="font-medium">{a.name}</span> },
+            { header: "Name", cell: (a: ServiceAccount) => (
+              <div className="sm:max-w-64 sm:whitespace-normal">
+                <div className="font-medium">{a.name}</div>
+                {a.description ? <div className="text-xs text-muted-foreground">{a.description}</div> : null}
+              </div>
+            ) },
             {
               header: "Scopes",
               cell: (a: ServiceAccount) => (
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap gap-1 max-sm:justify-end">
                   {a.scopes.length ? (
                     a.scopes.map((scope) => (
-                      <Badge key={scope} variant="secondary" className="text-xs">
+                      <Badge key={scope} variant="secondary" className="font-mono">
                         {scope}
                       </Badge>
                     ))
@@ -63,12 +74,12 @@ export default async function ServiceAccountsPage() {
             { header: "Status", cell: (a: ServiceAccount) => <RevokedBadge revokedAt={a.revoked_at} /> },
             {
               header: "Last used",
-              cell: (a: ServiceAccount) => (a.last_used_at ? new Date(a.last_used_at).toLocaleString() : "never"),
+              cell: (a: ServiceAccount) => <Timestamp value={a.last_used_at} empty="Never" />,
             },
             { header: "Created by", cell: (a: ServiceAccount) => <PrincipalName id={a.created_by} emails={emails} /> },
             {
-              header: "",
-              className: "text-right",
+              header: "Actions",
+              actions: true,
               cell: (a: ServiceAccount) => (
                 <ServiceAccountRowActions id={a.id} name={a.name} revoked={a.revoked_at !== null} />
               ),
@@ -76,7 +87,8 @@ export default async function ServiceAccountsPage() {
           ]}
           rows={accounts}
           rowKey={(a) => a.id}
-          emptyMessage="No service accounts yet."
+          emptyIcon={KeyRound}
+          emptyMessage="No service accounts yet. Create one for a pipeline or a service that calls the API."
         />
       )}
     </div>

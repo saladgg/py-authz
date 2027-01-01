@@ -20,40 +20,40 @@
 }
 
 :root {
-  --pa-page: oklch(0.985 0 0);
+  --pa-page: oklch(0.985 0.003 225);
   --pa-card: oklch(1 0 0);
-  --pa-text: oklch(0.145 0 0);
-  --pa-muted: oklch(0.51 0 0);
-  --pa-border: oklch(0.922 0 0);
-  --pa-field-border: oklch(0.85 0 0);
-  --pa-primary: oklch(0.205 0 0);
-  --pa-primary-hover: oklch(0.32 0 0);
-  --pa-primary-text: oklch(0.985 0 0);
-  --pa-subtle: oklch(0.97 0 0);
-  --pa-ring: oklch(0.708 0 0);
-  --pa-danger: oklch(0.53 0.22 27.325);
-  --pa-success: oklch(0.5 0.13 155);
-  --pa-warning: oklch(0.52 0.12 70);
+  --pa-text: oklch(0.21 0.018 230);
+  --pa-muted: oklch(0.49 0.018 230);
+  --pa-border: oklch(0.9 0.009 225);
+  --pa-field-border: oklch(0.65 0.018 228);
+  --pa-primary: oklch(0.43 0.082 225);
+  --pa-primary-hover: oklch(0.5 0.085 225);
+  --pa-primary-text: oklch(0.985 0.005 225);
+  --pa-subtle: oklch(0.96 0.007 225);
+  --pa-ring: oklch(0.58 0.1 222);
+  --pa-danger: oklch(0.51 0.19 27);
+  --pa-success: oklch(0.47 0.11 157);
+  --pa-warning: oklch(0.49 0.1 68);
   --pa-radius: 0.625rem;
   color-scheme: light;
 }
 
 /* Keycloak sets this class from the browser's colour-scheme preference. */
 :root.pf-v5-theme-dark {
-  --pa-page: oklch(0.145 0 0);
-  --pa-card: oklch(0.205 0 0);
-  --pa-text: oklch(0.985 0 0);
-  --pa-muted: oklch(0.708 0 0);
-  --pa-border: oklch(1 0 0 / 10%);
-  --pa-field-border: oklch(1 0 0 / 22%);
-  --pa-primary: oklch(0.922 0 0);
-  --pa-primary-hover: oklch(0.82 0 0);
-  --pa-primary-text: oklch(0.205 0 0);
-  --pa-subtle: oklch(0.269 0 0);
-  --pa-ring: oklch(0.556 0 0);
-  --pa-danger: oklch(0.74 0.17 22.216);
-  --pa-success: oklch(0.78 0.14 155);
-  --pa-warning: oklch(0.82 0.13 80);
+  --pa-page: oklch(0.175 0.012 232);
+  --pa-card: oklch(0.212 0.014 232);
+  --pa-text: oklch(0.955 0.006 225);
+  --pa-muted: oklch(0.735 0.016 226);
+  --pa-border: oklch(0.32 0.016 230);
+  --pa-field-border: oklch(0.53 0.02 230);
+  --pa-primary: oklch(0.8 0.09 215);
+  --pa-primary-hover: oklch(0.73 0.09 215);
+  --pa-primary-text: oklch(0.2 0.03 228);
+  --pa-subtle: oklch(0.26 0.015 232);
+  --pa-ring: oklch(0.68 0.1 217);
+  --pa-danger: oklch(0.74 0.15 24);
+  --pa-success: oklch(0.79 0.13 157);
+  --pa-warning: oklch(0.82 0.12 80);
   color-scheme: dark;
 }
 
@@ -68,8 +68,8 @@
   --pf-v5-global--BorderColor--100: var(--pa-border);
   --pf-v5-global--primary-color--100: var(--pa-primary);
   --pf-v5-global--primary-color--200: var(--pa-primary-hover);
-  --pf-v5-global--link--Color: var(--pa-text);
-  --pf-v5-global--link--Color--hover: var(--pa-text);
+  --pf-v5-global--link--Color: var(--pa-primary);
+  --pf-v5-global--link--Color--hover: var(--pa-primary);
   --pf-v5-global--danger-color--100: var(--pa-danger);
   --pf-v5-global--BorderRadius--sm: calc(var(--pa-radius) * 0.8);
 }
@@ -120,19 +120,27 @@
   text-transform: none;
 }
 
-/* The panel's shield (Lucide "shield-check", ISC licence). */
+/* The panel's mark: its shield (Lucide "shield-check", ISC licence) cut
+   out of a filled tile. */
 #kc-header-wrapper::before {
-  width: 2.25rem;
-  height: 2.25rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: calc(var(--pa-radius) * 1.4);
   background: var(--pa-primary);
   content: "";
-  mask: url("../img/shield-check.svg") center / contain no-repeat;
+  mask:
+    url("../img/shield-check.svg") center / 62% no-repeat,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
 }
 
 /* ---- Card ---------------------------------------------------------- */
 
 .pf-v5-c-login__main {
+  /* Also the space under a body that has no footer after it. */
+  --pf-v5-c-login__main-footer--PaddingBottom: 1.5rem;
   margin: 0;
+  padding: 0;
   border: 1px solid var(--pa-border);
   border-radius: calc(var(--pa-radius) * 1.4);
   background: var(--pa-card);
@@ -182,7 +190,7 @@ div.pf-v5-c-login__main-header {
 }
 
 .pf-v5-c-login a:not(.pf-v5-c-button) {
-  color: var(--pa-text);
+  color: var(--pa-primary);
   text-decoration: underline;
   text-decoration-color: var(--pa-ring);
   text-underline-offset: 3px;
@@ -219,7 +227,7 @@ div.pf-v5-c-login__main-header {
 }
 
 .pf-v5-c-form-control {
-  min-height: 2.5rem;
+  min-height: 2.75rem;
   border: 1px solid var(--pa-field-border);
   border-radius: calc(var(--pa-radius) * 0.8);
   background: var(--pa-card);
@@ -333,7 +341,7 @@ div.pf-v5-c-login__main-header {
 }
 
 .pf-v5-c-button:is(.pf-m-primary, .pf-m-secondary) {
-  min-height: 2.5rem;
+  min-height: 2.75rem;
   padding: 0.5rem 1rem;
   border: 1px solid transparent;
   border-radius: calc(var(--pa-radius) * 0.8);
@@ -423,7 +431,7 @@ div.pf-v5-c-login__main-header {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.5rem;
+  min-height: 2.75rem;
   border: 1px solid var(--pa-field-border);
   border-radius: calc(var(--pa-radius) * 0.8);
 }

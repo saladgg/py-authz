@@ -1,15 +1,15 @@
 "use client";
 
 import {
-  Activity,
-  ClipboardList,
-  Database,
+  Building2,
   FileUp,
   Gauge,
   KeyRound,
   LayoutDashboard,
   Network,
-  ShieldCheck,
+  Rocket,
+  ScrollText,
+  Shapes,
   Users,
 } from "lucide-react";
 import Link from "next/link";
@@ -30,17 +30,37 @@ interface NavItem {
   requiredSystemRole?: Role;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/tenants", label: "Tenants", icon: Database },
-  { href: "/onboarding", label: "Onboarding", icon: FileUp, requiredSystemRole: "operator" },
-  { href: "/models", label: "Authorization Models", icon: ShieldCheck },
-  { href: "/migrations", label: "Migrations", icon: Activity, requiredSystemRole: "auditor" },
-  { href: "/service-accounts", label: "Service Accounts", icon: KeyRound, requiredSystemRole: "auditor" },
-  { href: "/operators", label: "Operators & Roles", icon: Users, requiredSystemRole: "auditor" },
-  { href: "/audit", label: "Audit Log", icon: ClipboardList },
-  { href: "/explorer", label: "Relationship Explorer", icon: Network },
-  { href: "/cache", label: "Cache & Performance", icon: Gauge, requiredSystemRole: "auditor" },
+const NAV_GROUPS: { label?: string; items: NavItem[] }[] = [
+  { items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard }] },
+  {
+    label: "Manage",
+    items: [
+      { href: "/tenants", label: "Tenants", icon: Building2 },
+      { href: "/onboarding", label: "Onboarding", icon: FileUp, requiredSystemRole: "operator" },
+      { href: "/explorer", label: "Relationship Explorer", icon: Network },
+    ],
+  },
+  {
+    label: "Model",
+    items: [
+      { href: "/models", label: "Authorization Models", icon: Shapes },
+      { href: "/migrations", label: "Migrations", icon: Rocket, requiredSystemRole: "auditor" },
+    ],
+  },
+  {
+    label: "Access to this panel",
+    items: [
+      { href: "/operators", label: "Operators & Roles", icon: Users, requiredSystemRole: "auditor" },
+      { href: "/service-accounts", label: "Service Accounts", icon: KeyRound, requiredSystemRole: "auditor" },
+    ],
+  },
+  {
+    label: "Monitoring",
+    items: [
+      { href: "/audit", label: "Audit Log", icon: ScrollText },
+      { href: "/cache", label: "Cache & Performance", icon: Gauge, requiredSystemRole: "auditor" },
+    ],
+  },
 ];
 
 export function NavSidebar({
@@ -54,28 +74,44 @@ export function NavSidebar({
   const pathname = usePathname();
 
   return (
-    <nav aria-label="Main" className="flex flex-col gap-1 p-3">
-      {NAV_ITEMS.filter(
-        (item) => !item.requiredSystemRole || roleSatisfies(systemRole, item.requiredSystemRole),
-      ).map((item) => {
-        const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-        const Icon = item.icon;
+    <nav aria-label="Main" className="flex flex-col gap-4 overflow-y-auto p-3">
+      {NAV_GROUPS.map(({ label, items }) => {
+        const visible = items.filter(
+          (item) => !item.requiredSystemRole || roleSatisfies(systemRole, item.requiredSystemRole),
+        );
+        if (visible.length === 0) return null;
         return (
-          <Link
-            key={item.href}
-            href={item.href}
-            aria-current={active ? "page" : undefined}
-            onClick={onNavigate}
-            className={cn(
-              "flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-              active
-                ? "bg-secondary text-secondary-foreground"
-                : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
-            )}
-          >
-            <Icon className="size-4 shrink-0" />
-            {item.label}
-          </Link>
+          <div key={label ?? "top"}>
+            {label ? (
+              <p aria-hidden className="px-3 pb-1 text-xs text-muted-foreground">
+                {label}
+              </p>
+            ) : null}
+            <ul aria-label={label} className="flex flex-col gap-0.5">
+              {visible.map((item) => {
+                const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                const Icon = item.icon;
+                return (
+                  <li key={item.href}>
+                    <Link
+                      href={item.href}
+                      aria-current={active ? "page" : undefined}
+                      onClick={onNavigate}
+                      className={cn(
+                        "flex min-h-9 items-center gap-2.5 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11",
+                        active
+                          ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                          : "text-sidebar-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
+                      )}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      {item.label}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         );
       })}
     </nav>

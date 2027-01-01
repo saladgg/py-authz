@@ -1,13 +1,20 @@
+import { Users } from "lucide-react";
+import type { Metadata } from "next";
+
 import { DataTable } from "@/components/app/data-table";
-import { PageHeader } from "@/components/app/page-header";
+import { PageHeader, Section } from "@/components/app/page-header";
 import { Pagination } from "@/components/app/pagination";
 import { RolesPanel } from "@/components/app/roles-panel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LoadError } from "@/components/app/load-error";
+import { Timestamp } from "@/components/app/timestamp";
 import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
+import { loadPrincipalNames } from "@/lib/operators";
 import { listAllTenantIds } from "@/lib/tenants";
 import type { ListResponse, Operator } from "@/lib/types";
+
+export const metadata: Metadata = { title: "Operators & Roles" };
 
 const PAGE_SIZE = 50;
 
@@ -17,18 +24,19 @@ export default async function OperatorsPage({
   searchParams: Promise<{ offset?: string }>;
 }) {
   const offset = Math.max(0, Number((await searchParams).offset ?? "0") || 0);
-  const [operators, tenants] = await Promise.all([
+  const [operators, tenants, names] = await Promise.all([
     load(
       apiFetch<ListResponse<Operator>>("/api/v1/operators", {
         searchParams: { limit: PAGE_SIZE, offset },
       }),
     ),
     load(listAllTenantIds()),
+    loadPrincipalNames(),
   ]);
 
   if (!operators.ok) {
     return (
-      <div>
+      <div className="space-y-6">
         <PageHeader title="Operators & Roles" />
         <LoadError
           title="Couldn't load this screen"
@@ -48,7 +56,7 @@ export default async function OperatorsPage({
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Role assignment</CardTitle>
+          <CardTitle>Role assignment</CardTitle>
         </CardHeader>
         <CardContent>
           {tenants.ok ? null : (
@@ -56,27 +64,26 @@ export default async function OperatorsPage({
               <LoadError title="Couldn't load tenants" result={tenants} />
             </div>
           )}
-          <RolesPanel tenantIds={tenants.ok ? tenants.data : []} />
+          <RolesPanel tenantIds={tenants.ok ? tenants.data : []} names={names} />
         </CardContent>
       </Card>
 
-      <div>
-        <h2 className="mb-2 text-sm font-semibold">Known operators</h2>
-        <p className="mb-2 text-sm text-muted-foreground">
-          Every subject that has ever logged in — grant one a role above using their subject (without the
-          &quot;user:&quot; prefix).
-        </p>
+      <Section
+        title="Known operators"
+        description="Everyone who has ever signed in. To give one a role, use their subject above."
+      >
         <DataTable
           columns={[
-            { header: "Subject", cell: (o: Operator) => o.subject },
             { header: "Email", cell: (o: Operator) => o.email ?? "—" },
+            { header: "Subject", cell: (o: Operator) => <code className="text-xs">{o.subject}</code> },
             {
               header: "First seen",
-              cell: (o: Operator) => new Date(o.created_at).toLocaleString(),
+              cell: (o: Operator) => <Timestamp value={o.created_at} />,
             },
           ]}
           rows={operators.data.items}
           rowKey={(o) => String(o.id)}
+          emptyIcon={Users}
           emptyMessage="No operators have logged in yet."
         />
         <Pagination
@@ -86,7 +93,7 @@ export default async function OperatorsPage({
           shown={operators.data.items.length}
           total={null}
         />
-      </div>
+      </Section>
     </div>
   );
 }

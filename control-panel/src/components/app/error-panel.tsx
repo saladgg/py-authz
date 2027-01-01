@@ -1,6 +1,6 @@
 "use client";
 
-import { RotateCw } from "lucide-react";
+import { LogOut, RotateCw } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -35,6 +35,7 @@ export function ErrorPanel({ error, retry }: { error: unknown; retry: () => void
         {/* Sign-out is a same-origin POST (SEC3-12). */}
         <form action="/api/auth/logout" method="post">
           <Button type="submit" variant="outline">
+            <LogOut />
             Sign out
           </Button>
         </form>

@@ -25,24 +25,17 @@ import { createServiceAccount } from "@/lib/actions";
  * scopes.py`, SEC3-1) — an unknown scope is rejected with a 422. A scope
  * is only a ceiling: the account still needs an RBAC role (granted on the
  * Operators & Roles screen) for any route to succeed. */
-const COMMON_SCOPES = [
-  "tenants:read",
-  "tenants:write",
-  "models:read",
-  "models:write",
-  "migrations:read",
-  "migrations:write",
-  "tuples:read",
-  "tuples:write",
-  "audit:read",
-  "cache:read",
-  "cache:write",
-  "metrics:read",
-  "service_accounts:read",
-  "service_accounts:write",
-  "operators:read",
-  "operators:write",
-  "identity:write",
+const SCOPES: { resource: string; label: string; actions: ("read" | "write")[] }[] = [
+  { resource: "tenants", label: "Tenants", actions: ["read", "write"] },
+  { resource: "models", label: "Models", actions: ["read", "write"] },
+  { resource: "migrations", label: "Migrations", actions: ["read", "write"] },
+  { resource: "tuples", label: "Relationships", actions: ["read", "write"] },
+  { resource: "service_accounts", label: "Service accounts", actions: ["read", "write"] },
+  { resource: "operators", label: "Operators and roles", actions: ["read", "write"] },
+  { resource: "cache", label: "Cache", actions: ["read", "write"] },
+  { resource: "audit", label: "Audit log", actions: ["read"] },
+  { resource: "metrics", label: "Metrics", actions: ["read"] },
+  { resource: "identity", label: "Keycloak users and groups", actions: ["write"] },
 ];
 
 export function CreateServiceAccountDialog() {
@@ -58,6 +51,15 @@ export function CreateServiceAccountDialog() {
     setDescription("");
     setScopes(new Set());
     setSecret(null);
+  }
+
+  function toggle(scope: string, on: boolean) {
+    setScopes((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(scope);
+      else next.delete(scope);
+      return next;
+    });
   }
 
   async function handleSubmit() {
@@ -87,11 +89,11 @@ export function CreateServiceAccountDialog() {
         if (!next) reset();
       }}
     >
-      <DialogTrigger render={<Button size="sm" />}>
+      <DialogTrigger render={<Button />}>
         <Plus className="size-4" />
         New service account
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="sm:max-w-lg">
         {secret ? (
           <>
             <DialogHeader>
@@ -124,32 +126,42 @@ export function CreateServiceAccountDialog() {
                   rows={2}
                 />
               </div>
-              <div role="group" aria-labelledby="sa-scopes" className="grid gap-2">
-                <Label id="sa-scopes">Scopes</Label>
-                {COMMON_SCOPES.map((scope) => (
-                  <label key={scope} className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      checked={scopes.has(scope)}
-                      onCheckedChange={(checked) => {
-                        setScopes((prev) => {
-                          const next = new Set(prev);
-                          if (checked) next.add(scope);
-                          else next.delete(scope);
-                          return next;
-                        });
-                      }}
-                    />
-                    <code>{scope}</code>
-                  </label>
-                ))}
+              <div role="group" aria-labelledby="sa-scopes" aria-describedby="sa-scopes-hint" className="grid gap-2">
+                <div className="space-y-1">
+                  <Label id="sa-scopes">Scopes</Label>
+                  <p id="sa-scopes-hint" className="text-muted-foreground">
+                    The most this account can do. It also needs a role, given under Operators &amp; Roles.
+                  </p>
+                </div>
+                <div className="divide-y rounded-lg border">
+                  {SCOPES.map(({ resource, label, actions }) => (
+                    <div key={resource} className="grid grid-cols-[1fr_4.5rem_4.5rem] items-center gap-2 pl-3">
+                      <span className="py-2">{label}</span>
+                      {(["read", "write"] as const).map((action) => {
+                        const scope = `${resource}:${action}`;
+                        if (!actions.includes(action)) return <span key={action} />;
+                        return (
+                          <label key={action} className="flex min-h-9 items-center gap-2 pointer-coarse:min-h-11">
+                            <Checkbox
+                              aria-label={scope}
+                              checked={scopes.has(scope)}
+                              onCheckedChange={(checked) => toggle(scope, Boolean(checked))}
+                            />
+                            {action === "read" ? "Read" : "Write"}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setOpen(false)} disabled={pending}>
                 Cancel
               </Button>
-              <Button onClick={handleSubmit} disabled={pending || !name.trim()}>
-                {pending ? "Creating…" : "Create"}
+              <Button onClick={handleSubmit} pending={pending} disabled={!name.trim()}>
+                Create
               </Button>
             </DialogFooter>
           </>

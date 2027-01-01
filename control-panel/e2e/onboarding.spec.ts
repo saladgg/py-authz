@@ -149,7 +149,7 @@ test.describe.serial("tenant onboarding", () => {
     await expect(result(page).getByText(/^1 new account has no password yet/)).toBeVisible();
     // People are shown by email, not by token subject.
     await expect(
-      page.getByRole("row", { name: /acme-corp succeeded New customer .* alice@example\.com/ }),
+      page.getByRole("row", { name: /acme-corp Succeeded New customer .* alice@example\.com/ }),
     ).toBeVisible();
 
     const keycloak = await Keycloak.connect(request);
@@ -239,7 +239,7 @@ test("the page fits a phone", async ({ page }) => {
   await upload(page, tenantTemplate());
   await expect(page.getByText("2. Preview")).toBeVisible();
   const overflow = () =>
-    page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(await overflow()).toBeLessThanOrEqual(0);
   const header = page.locator("header").first();
   for (const part of [

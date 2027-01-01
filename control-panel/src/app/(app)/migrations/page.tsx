@@ -1,14 +1,20 @@
+import { Rocket } from "lucide-react";
+import type { Metadata } from "next";
+
 import { DataTable } from "@/components/app/data-table";
 import { JobStatusBadge } from "@/components/app/status-badge";
 import { MigrationRunner } from "@/components/app/migration-runner";
 import { LoadError } from "@/components/app/load-error";
-import { PageHeader } from "@/components/app/page-header";
+import { PageHeader, Section } from "@/components/app/page-header";
 import { PrincipalName } from "@/components/app/principal-name";
+import { Timestamp } from "@/components/app/timestamp";
 import { apiFetch } from "@/lib/api";
 import { load } from "@/lib/load";
 import { loadOperatorEmails } from "@/lib/operators";
 import { listAllTenantIds } from "@/lib/tenants";
 import type { ListResponse, MigrationJob } from "@/lib/types";
+
+export const metadata: Metadata = { title: "Migrations" };
 
 export default async function MigrationsPage() {
   const [tenants, jobs, emails] = await Promise.all([
@@ -30,26 +36,26 @@ export default async function MigrationsPage() {
         <LoadError title="Couldn't load tenants" result={tenants} />
       )}
 
-      <div>
-        <h2 className="mb-2 text-sm font-semibold">Recent jobs</h2>
+      <Section title="Recent jobs">
         {jobs.ok ? (
         <DataTable
           columns={[
-            { header: "Job", cell: (j: MigrationJob) => <code className="text-xs">{j.id}</code> },
+            { header: "Job", cell: (j: MigrationJob) => <code className="text-xs" title={j.id}>{j.id.slice(0, 12)}…</code> },
             { header: "Status", cell: (j: MigrationJob) => <JobStatusBadge status={j.status} /> },
             {
               header: "Started",
-              cell: (j: MigrationJob) => (j.started_at ? new Date(j.started_at).toLocaleString() : "—"),
+              cell: (j: MigrationJob) => <Timestamp value={j.started_at} />,
             },
             {
               header: "Finished",
-              cell: (j: MigrationJob) => (j.finished_at ? new Date(j.finished_at).toLocaleString() : "—"),
+              cell: (j: MigrationJob) => <Timestamp value={j.finished_at} />,
             },
             { header: "Initiated by", cell: (j: MigrationJob) => <PrincipalName id={j.initiated_by} emails={emails} /> },
           ]}
           rows={jobs.data.items}
           rowKey={(j) => j.id}
-          emptyMessage="No migration jobs yet."
+          emptyIcon={Rocket}
+          emptyMessage="No migration has run yet. Preview one above to see which tenants are behind."
         />
         ) : (
           <LoadError
@@ -58,7 +64,7 @@ export default async function MigrationsPage() {
             forbidden="You need system#auditor (or higher) to view migration jobs."
           />
         )}
-      </div>
+      </Section>
     </div>
   );
 }
