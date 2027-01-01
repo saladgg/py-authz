@@ -17,7 +17,7 @@ interface TenantModelPanelProps {
   tenantId: string;
   history: ModelVersion[];
   /** Principal ID to email. */
-  emails: Map<string, string>;
+  emails: ReadonlyMap<string, string>;
 }
 
 export function TenantModelPanel({ tenantId, history, emails }: TenantModelPanelProps) {

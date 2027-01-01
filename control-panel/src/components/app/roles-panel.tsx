@@ -30,7 +30,7 @@ const SUBJECT_KINDS: { value: SubjectKind; label: string }[] = [
 interface RolesPanelProps {
   tenantIds: string[];
   /** Principal ID to email or account name. */
-  names: Map<string, string>;
+  names: ReadonlyMap<string, string>;
 }
 
 export function RolesPanel({ tenantIds, names }: RolesPanelProps) {
@@ -66,7 +66,7 @@ function ScopeGrants({
 }: {
   scope: "system" | "tenant";
   tenantIds?: string[];
-  names: Map<string, string>;
+  names: ReadonlyMap<string, string>;
 }) {
   const [tenantId, setTenantId] = useState(tenantIds?.[0] ?? "");
   const [grants, setGrants] = useState<RoleGrant[]>([]);

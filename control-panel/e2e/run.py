@@ -177,6 +177,7 @@ async def main(playwright_args: list[str]) -> int:
             | {
                 "PANEL_URL": panel_url,
                 "API_URL": api_url,
+                "POSTGRES_DSN": dsn,
                 "API_PID": str(api_pid),  # for the spec that freezes it
                 "KEYCLOAK_URL": KEYCLOAK,
                 "DEV_TOTP_SECRET": secret(),

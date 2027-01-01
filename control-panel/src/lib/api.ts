@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { env } from "./env";
 import { TIMEOUT_ERROR, UNREACHABLE_ERROR } from "./error-messages";
+import { forgetNames } from "./name-cache";
 import { getValidSession, getValidSessionForAction, type Session } from "./session";
 
 export class ApiError extends Error {
@@ -152,5 +153,9 @@ export async function apiAction<T>(
   if (!session) {
     throw new ApiError(401, null, "Session expired — please sign in again.");
   }
-  return apiFetch<T>(path, { ...options, session });
+  try {
+    return await apiFetch<T>(path, { ...options, session });
+  } finally {
+    forgetNames(); // even on failure: a timed-out change may have gone through
+  }
 }

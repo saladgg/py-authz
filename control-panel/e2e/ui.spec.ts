@@ -154,6 +154,41 @@ test("a migration names its tenants and waits for a yes", async ({ page }) => {
   await expect(page.getByText("1 succeeded:")).toBeVisible();
 });
 
+/** Run SQL on this run's own database. */
+function sql(statement: string) {
+  const script = `
+import asyncio, asyncpg, os, sys
+async def main():
+    db = await asyncpg.connect(os.environ["POSTGRES_DSN"])
+    await db.execute(sys.argv[1])
+    await db.close()
+asyncio.run(main())`;
+  execFileSync(process.env.PYTHON!, ["-c", script, statement], { stdio: "inherit" });
+}
+
+test("a second migration of the same tenant is refused, and says why", async ({ page }) => {
+  sql(`INSERT INTO control_plane_jobs (id, kind, status, params_json)
+       VALUES ('job_busy', 'migrate', 'running', '{"tenant_ids": ["sandbox"]}')`);
+  try {
+    await signIn(page, "alice");
+    await open(page, "/migrations");
+    await page.getByRole("button", { name: "Apply" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /^Migrate/ }).click();
+    const refusal = page.getByText(/Migration job_busy is still running/);
+    await expect(refusal).toBeVisible();
+    await page.screenshot({ path: "test-results/migration-refused-1280.png" });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await expect(refusal).toBeVisible();
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: "test-results/migration-refused-360.png" });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: "test-results/migration-refused-360-dark.png" });
+  } finally {
+    sql("DELETE FROM control_plane_jobs WHERE id = 'job_busy'");
+  }
+});
+
 test("a relationship is granted, found, and revoked after a yes", async ({ page }) => {
   await signIn(page, "alice");
   await open(page, "/explorer?tenant_id=northwind-health");

@@ -5,7 +5,7 @@ export function PrincipalName({
   emails,
 }: {
   id: string | null;
-  emails: Map<string, string>;
+  emails: ReadonlyMap<string, string>;
 }) {
   if (!id) return "—";
   const name = emails.get(id);
