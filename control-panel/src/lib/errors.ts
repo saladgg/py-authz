@@ -1,8 +1,9 @@
 import { ApiError } from "./api";
+import { TIMEOUT_ERROR, UNREACHABLE_ERROR } from "./error-messages";
 
 /** What the browser is told when the cause isn't something it should see. */
 export const GENERIC_ERROR = "The control-plane API couldn't complete the request. Try again shortly.";
-export const UNREACHABLE_ERROR = "Couldn't reach the control-plane API.";
+export { TIMEOUT_ERROR, UNREACHABLE_ERROR };
 
 /**
  * Turn any thrown value into a message that is safe to send to the
@@ -16,6 +17,7 @@ export function publicErrorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status < 500) return error.message;
   console.error("control-plane request failed", error);
   if (error instanceof ApiError && error.status === 502) return UNREACHABLE_ERROR;
+  if (error instanceof ApiError && error.status === 504) return TIMEOUT_ERROR;
   return GENERIC_ERROR;
 }
 

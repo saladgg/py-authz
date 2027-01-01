@@ -3,14 +3,14 @@ import type { NextRequest } from "next/server";
 
 import { apiFetchText } from "@/lib/api";
 import { publicErrorMessage, publicErrorStatus } from "@/lib/errors";
-import { getValidSession } from "@/lib/session";
+import { getValidSessionForAction } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
 /** Starter-template download (CP-20). A Route Handler, like the audit
  * export, because the browser has to receive a file. */
 export async function GET(request: NextRequest) {
-  const session = await getValidSession();
+  const session = await getValidSessionForAction();
   if (!session) return new Response("Not authenticated", { status: 401 });
 
   const format = request.nextUrl.searchParams.get("format") === "json" ? "json" : "yaml";

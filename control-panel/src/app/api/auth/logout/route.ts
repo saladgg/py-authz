@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 import { env } from "@/lib/env";
 import { buildEndSessionUrl, revokeRefreshToken } from "@/lib/oidc";
-import { clearSessionCookie, readSession } from "@/lib/session";
+import { clearSessionCookie, forgetRefresh, readSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +27,7 @@ export async function POST(request: Request) {
 
   const session = await readSession();
   if (session?.refreshToken) {
+    forgetRefresh(session.refreshToken);
     await revokeRefreshToken({
       issuer: env.oidcIssuer(),
       clientId: env.oidcClientId(),

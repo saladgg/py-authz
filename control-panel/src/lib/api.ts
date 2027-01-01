@@ -2,6 +2,7 @@ import "server-only";
 import { redirect } from "next/navigation";
 
 import { env } from "./env";
+import { TIMEOUT_ERROR, UNREACHABLE_ERROR } from "./error-messages";
 import { getValidSession, getValidSessionForAction, type Session } from "./session";
 
 export class ApiError extends Error {
@@ -16,8 +17,8 @@ export class ApiError extends Error {
 }
 
 /** For Server Component pages: resolve a valid session or send the
- * browser to `/login`. Route Handlers should call `getValidSession()`
- * directly instead and return a 401 JSON body — redirecting a `fetch`
+ * browser to `/login`. Route Handlers should call
+ * `getValidSessionForAction()` directly instead and return a 401 JSON body — redirecting a `fetch`
  * caller isn't useful the way it is for a page navigation. */
 export async function requireSession(): Promise<Session> {
   const session = await getValidSession();
@@ -26,6 +27,12 @@ export async function requireSession(): Promise<Session> {
   }
   return session;
 }
+
+/** How long to wait for the API. Without a limit, one that hangs leaves
+ * the page loading forever. Changes get longer: a dry run over every
+ * tenant, or creating one, answers only when it's finished. */
+const READ_TIMEOUT_MS = 10_000;
+const WRITE_TIMEOUT_MS = 60_000;
 
 interface ApiFetchOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -68,15 +75,16 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
 export async function apiFetchText(path: string, options: ApiFetchOptions = {}): Promise<string> {
   const res = await send(path, options);
   if (!res.ok) throw errorFrom(res, await parseJson(res));
-  return res.text();
+  return readText(res);
 }
 
 async function send(path: string, options: ApiFetchOptions): Promise<Response> {
   const session = options.session ?? (await requireSession());
+  const method = options.method ?? "GET";
 
   try {
     return await fetch(buildUrl(path, options.searchParams), {
-      method: options.method ?? "GET",
+      method,
       headers: {
         Authorization: `Bearer ${session.accessToken}`,
         ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -86,16 +94,32 @@ async function send(path: string, options: ApiFetchOptions): Promise<Response> {
       // status, audit trail, cache stats) — none of it should ever be
       // served from Next.js's own fetch cache.
       cache: "no-store",
+      signal: AbortSignal.timeout(method === "GET" ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS),
     });
   } catch (cause) {
-    // DX3-13: a refused/reset connection becomes an ApiError (502), so
-    // callers handle one error type; `cause` keeps the detail for logs.
-    throw new ApiError(502, null, "Couldn't reach the control-plane API.", { cause });
+    throw connectionError(cause);
+  }
+}
+
+/** DX3-13: a refused, reset or timed-out connection becomes an ApiError,
+ * so callers handle one error type; `cause` keeps the detail for logs. */
+function connectionError(cause: unknown): ApiError {
+  return cause instanceof Error && cause.name === "TimeoutError"
+    ? new ApiError(504, null, TIMEOUT_ERROR, { cause })
+    : new ApiError(502, null, UNREACHABLE_ERROR, { cause });
+}
+
+/** The timeout covers the body, too. */
+async function readText(res: Response): Promise<string> {
+  try {
+    return await res.text();
+  } catch (cause) {
+    throw connectionError(cause);
   }
 }
 
 async function parseJson(res: Response): Promise<unknown> {
-  const text = await res.text();
+  const text = await readText(res);
   if (!text) return null;
   try {
     return JSON.parse(text);

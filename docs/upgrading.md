@@ -33,6 +33,8 @@ break or surprise an existing deployment. Newest first.
   instead of each request waiting for its own timeout.
 - **`MultiTenantAuthz` takes `cache_ttl`, `invalidate_identity_on_write`
   and `principal_types`.** The control plane now turns on the second.
+- **The control panel gives up on the API** after 10 seconds when reading
+  and 60 when changing something.
 - **Tenant onboarding from a template** (CP-20), at `/api/v1/onboarding`
   and in the control panel. The `control-plane` extra now needs `pyyaml`.
   It works for OpenFGA straight away; to create Keycloak users, groups and

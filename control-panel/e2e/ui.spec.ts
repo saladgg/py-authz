@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 import { AxeBuilder } from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { signIn } from "./helpers";
 
@@ -216,6 +216,40 @@ test("someone with no role is told what they need", async ({ page }) => {
     await open(page, screen);
     await expect(page.getByText(/You need system#auditor/).first()).toBeVisible();
   }
+});
+
+test("an API that hangs ends in an error, and the panel recovers", async ({ page }) => {
+  test.setTimeout(120_000); // it waits out the panel's own 10 s limit, twice
+  await signIn(page, "alice");
+  await open(page, "/dashboard");
+
+  const check = async (name: string, error: Locator) => {
+    await expect(error).toBeVisible({ timeout: 25_000 });
+    for (const [width, colorScheme] of [[1280, "light"], [360, "light"], [360, "dark"]] as const) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.emulateMedia({ colorScheme });
+      await expect(error).toBeVisible();
+      expect(await overflow(page)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: `test-results/${name}-${width}-${colorScheme}.png` });
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ colorScheme: "light" });
+  };
+
+  const api = Number(process.env.API_PID);
+  process.kill(api, "SIGSTOP");
+  try {
+    // Moving between screens keeps the navigation and explains inline.
+    await page.getByRole("link", { name: "Tenants", exact: true }).first().click();
+    await page.waitForURL("**/tenants");
+    await check("api-hangs-inline", page.locator("main").getByText(/took too long to answer/).first());
+    await page.reload();
+    await check("api-hangs-full", page.getByText("Something went wrong loading this screen"));
+  } finally {
+    process.kill(api, "SIGCONT");
+  }
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "Tenants", level: 1 })).toBeVisible();
 });
 
 test("a tenant that can't be opened offers no actions", async ({ page }) => {

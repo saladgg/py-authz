@@ -73,7 +73,7 @@ async def delete_tenant_stores(dsn: str, openfga: OpenFGAConnection) -> None:
         await db.close()
 
 
-def start(stack: AsyncExitStack, name: str, command: list[str], cwd: Path, env: dict) -> None:
+def start(stack: AsyncExitStack, name: str, command: list[str], cwd: Path, env: dict) -> int:
     log = open(PANEL / "test-results" / f"{name}.log", "w")  # noqa: SIM115 — closed below
     process = subprocess.Popen(  # noqa: S603 — fixed commands
         command, cwd=cwd, env=os.environ | env, stdout=log, stderr=subprocess.STDOUT
@@ -88,6 +88,7 @@ def start(stack: AsyncExitStack, name: str, command: list[str], cwd: Path, env: 
         log.close()
 
     stack.callback(stop)
+    return process.pid
 
 
 async def wait_until_up(url: str) -> None:
@@ -142,7 +143,9 @@ async def main(playwright_args: list[str]) -> int:
             "PYTHONPATH": os.pathsep.join([str(PANEL / "e2e"), str(ROOT)]),
         }
         stack.push_async_callback(delete_tenant_stores, dsn, openfga)
-        start(stack, "api", [sys.executable, "-m", "py_authz.control_plane"], ROOT, api_env)
+        api_pid = start(
+            stack, "api", [sys.executable, "-m", "py_authz.control_plane"], ROOT, api_env
+        )
         start(
             stack,
             "panel",
@@ -174,6 +177,7 @@ async def main(playwright_args: list[str]) -> int:
             | {
                 "PANEL_URL": panel_url,
                 "API_URL": api_url,
+                "API_PID": str(api_pid),  # for the spec that freezes it
                 "KEYCLOAK_URL": KEYCLOAK,
                 "DEV_TOTP_SECRET": secret(),
                 "KEYCLOAK_REALM": RUN,

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiFetch } from "./api";
+import { ApiError, apiFetch, apiFetchText } from "./api";
 
 const session = { accessToken: "t", refreshToken: null, expiresAt: Date.now() + 60_000, issuedAt: Date.now() };
 
@@ -34,5 +34,27 @@ describe("apiFetch (DX3-13)", () => {
   it("uses the API's detail on JSON errors", async () => {
     vi.stubGlobal("fetch", async () => Response.json({ detail: "Tenant not found" }, { status: 404 }));
     await expect(apiFetch("/x", { session })).rejects.toMatchObject({ status: 404, message: "Tenant not found" });
+  });
+
+  it("gives up on an API that hangs, before or during the answer", async () => {
+    const timeout = new DOMException("The operation timed out", "TimeoutError");
+    vi.stubGlobal("fetch", async () => {
+      throw timeout;
+    });
+    await expect(apiFetch("/x", { session })).rejects.toMatchObject({ status: 504, cause: timeout });
+
+    const stalled = () => new ReadableStream({ start: (controller) => controller.error(timeout) });
+    vi.stubGlobal("fetch", async () => new Response(stalled()));
+    await expect(apiFetch("/x", { session })).rejects.toMatchObject({ status: 504 });
+    await expect(apiFetchText("/x", { session })).rejects.toMatchObject({ status: 504 });
+  });
+
+  it("waits longer for changes than for reads", async () => {
+    const limits = vi.spyOn(AbortSignal, "timeout");
+    vi.stubGlobal("fetch", async () => Response.json({}));
+    await apiFetch("/x", { session });
+    await apiFetch("/x", { session, method: "POST" });
+    expect(limits.mock.calls).toEqual([[10_000], [60_000]]);
+    limits.mockRestore();
   });
 });
