@@ -12,10 +12,16 @@ break or surprise an existing deployment. Newest first.
 - **The dev stack moves to Keycloak 26.8.4, OpenFGA 1.23.1, Redis 8.12.2 and
   Postgres 16.16.** The next `make services-up` recreates the containers and
   discards the dev Keycloak's data. Postgres keeps its data.
-- **Python 3.15 is supported**, and is what the reference API image runs on.
-  3.12 is still the minimum.
+- **Python 3.15 is supported and recommended**, and is what the reference API
+  image runs on. 3.12 is still the minimum.
 - **The control panel needs Node 26** (also in its reference image) and is
   built with pnpm 12.
+
+## 2.5.0
+
+- **The dev realm asks for a two-factor code.** Scripts that use its password
+  grant must send `totp` (`scripts/totp.py` prints it). Your own realm isn't
+  affected; see `docs/control_plane.md` §9 to turn it on there.
 - **Revokes can no longer be undone by a check already in progress.**
   `RedisCache` now needs a client with `eval` (Lua scripts) and keeps one
   extra key, `version:<prefix>`. If you restrict Redis by ACL, allow both.
@@ -53,6 +59,9 @@ break or surprise an existing deployment. Newest first.
   and `principal_types`.** The control plane now turns on the second.
 - **The control panel gives up on the API** after 10 seconds when reading
   and 60 when changing something.
+
+## 2.4.0
+
 - **Tenant onboarding from a template** (CP-20), at `/api/v1/onboarding`
   and in the control panel. The `control-plane` extra now needs `pyyaml`.
   It works for OpenFGA straight away; to create Keycloak users, groups and
@@ -74,6 +83,9 @@ break or surprise an existing deployment. Newest first.
   `GET /operators` takes `limit` and `offset`.
 - **`OpenFGAClient.read_tuples()` includes `condition`** on conditional
   tuples. The key is absent on others.
+
+## 2.3.0
+
 - **`AuthzEngine.bulk_enforce()` returns results in input order** and,
   against OpenFGA 1.8+, sends cache misses through `/batch-check`
   (DX3-19). Code that matched results back by `result.request` keeps
@@ -122,6 +134,9 @@ break or surprise an existing deployment. Newest first.
   named volume** (REL3-23). Data in the old anonymous volume isn't
   carried over: after `docker compose down`, re-run `examples/seed.py`
   and re-create the RBAC store. Keycloak is pinned.
+
+## 2.2.0
+
 - **Schema migrations are versioned** (REL3-10). `apply_schema()` records
   each file in a new `schema_migrations` table and runs it only once,
   under an advisory lock. On an existing database, the first run re-runs
@@ -178,6 +193,9 @@ break or surprise an existing deployment. Newest first.
   `py_authz.core.prometheus.PrometheusMetrics`. The control plane serves
   it at `/metrics` with `CONTROL_PLANE_PROMETHEUS_METRICS=true`, and now
   records request count, 5xx count and duration.
+
+## 2.1.0
+
 - **Model validation is stricter (ARCH3-6).** `DefaultModelValidator` (run
   by `py-authz generate-model`, `py-authz sync` and `ModelSync`) now
   rejects models that real OpenFGA would reject at upload: duplicate

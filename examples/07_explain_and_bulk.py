@@ -8,9 +8,11 @@ Three newer APIs exposed on `AuthzEngine` and `Authz` that are easy to miss:
       grants access (walked from OpenFGA `/expand`). Handy for debugging
       permissions in production.
 
-    - `engine.bulk_enforce(requests)` checks N requests concurrently (bounded
-      by `concurrency=`). Useful for list views where you need to know which
-      items in a page the user can act on.
+    - `engine.bulk_enforce(requests)` checks N requests through OpenFGA's
+      `/batch-check`, with results in input order. `authz.bulk_enforce` does
+      the same for `(action, user, resource)` tuples. Useful for
+      list views where you need to know which items in a page the user can
+      act on.
 
     - `authz.grant / revoke / grant_many / revoke_many` write and delete
       tuples through the high-level API — no more dropping down to the
@@ -61,7 +63,7 @@ async def main() -> None:
         )
         print(f"alice can view roadmap: {viewer.allowed}  via {' -> '.join(viewer.path or [])}")
 
-        # 2) Bulk enforce — fan out to OpenFGA with bounded concurrency.
+        # 2) Bulk enforce — many checks in one round trip to OpenFGA.
         requests = [
             AuthzRequest(identity=alice, action="viewer", resource=roadmap),
             AuthzRequest(identity=alice, action="editor", resource=roadmap),

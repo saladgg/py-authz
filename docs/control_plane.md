@@ -3,12 +3,8 @@
 A linear walkthrough for standing up `py_authz.control_plane` — the
 optional HTTP management API for operating a py-authz deployment
 (tenants, authorization models, migrations, audit trail, service
-accounts) against a fresh dev stack. See
-[`docs/todos/09_control_panel.md`](todos/09_control_panel.md) for the
-design this implements and
-[`docs/todos/09_control_panel_todos.md`](todos/09_control_panel_todos.md)
-for what's shipped (everything — all four tiers, backend and frontend
-both).
+accounts, onboarding) against a fresh dev stack. The reasoning behind it is in
+the original design, [`docs/todos/09_control_panel.md`](todos/09_control_panel.md).
 
 This doc covers the **backend API** end to end, driven with `curl` so
 every request/response is visible. Once it's running, the
@@ -28,14 +24,11 @@ The steps below set up your own instead.
 
 ## 1. Install
 
-Requires **Python 3.12+** and the `control-plane` extra (FastAPI,
-Postgres, Redis, PyJWT, argon2-cffi):
-
-```bash
-pip install "py-authz[control-plane]"
-```
-
-Using [`uv`](https://github.com/astral-sh/uv) for development:
+Needs Python 3.12 to 3.15 (3.15 recommended, and what the reference image
+runs) and the `control-plane` extra (FastAPI, Postgres, Redis, PyJWT,
+argon2-cffi, PyYAML). To add it to your own project, see
+[Installation](../README.md#installation). The steps below use a clone of the
+repository and [`uv`](https://github.com/astral-sh/uv):
 
 ```bash
 make venv
@@ -59,7 +52,7 @@ curl http://localhost:8081/realms/py-authz  # Keycloak realm (imported from dock
 | Service  | Host address                                              |
 | -------- | ---------------------------------------------------------- |
 | OpenFGA  | `http://localhost:8082`                                     |
-| Keycloak | `http://localhost:8081` (realm `py-authz`, client `py-authz-demo`, user `alice`/`alice`) |
+| Keycloak | `http://localhost:8081` (realm `py-authz`, client `py-authz-demo`, user `alice`/`alice` plus a code from `make otp`) |
 | Redis    | `redis://localhost:6380/0`                                   |
 | Postgres | `postgres://py_authz:py_authz@localhost:5433/py_authz`        |
 
@@ -121,16 +114,14 @@ prefix (same names).
 
 The control plane opens **one** Postgres pool shared by every store and
 the audit writer: `CONTROL_PLANE_PG_POOL_MIN_SIZE` (default 1) and
-`CONTROL_PLANE_PG_POOL_MAX_SIZE` (default 10). Size it against your
-replica count: `replicas × max_size` must fit under Postgres's
-`max_connections`.
+`CONTROL_PLANE_PG_POOL_MAX_SIZE` (default 10). It must fit under
+Postgres's `max_connections`, next to whatever else uses that server.
 
 By default the control plane applies pending schema migrations to
 `CONTROL_PLANE_POSTGRES_DSN` on startup (`apply_schema()`: every table this
 library needs, tenant/model/audit plus operators/service_accounts/
 model_versions/control_plane_jobs). Each migration runs once and is
-recorded in `schema_migrations`, under a Postgres advisory lock, so
-replicas booting together don't race. In production, set
+recorded in `schema_migrations`, under a Postgres advisory lock. In production, set
 `CONTROL_PLANE_APPLY_SCHEMA=false` and run `py-authz db migrate --dsn ...`
 as a deploy step instead; boot then only logs a warning if migrations are
 pending. See
@@ -191,7 +182,7 @@ env var instead of a direct import.)
 ```bash
 # Confirm the break-glass bootstrap landed you `system#owner`:
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v1/auth/me | python3 -m json.tool
-# {"id": "user:<sub>", "kind": "operator", "scopes": null, "system_role": "owner"}
+# {"id": "user:<sub>", "email": "...", "kind": "operator", "scopes": null, "system_role": "owner"}
 
 # Provision a tenant:
 curl -s -X POST http://localhost:8000/api/v1/tenants \
@@ -201,11 +192,10 @@ curl -s -X POST http://localhost:8000/api/v1/tenants \
 # List tenants:
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v1/tenants
 
-# You (system#owner) still can't see acme-corp's own detail/tuples/audit
-# routes without an explicit tenant-scoped grant — that's deliberate
-# (see require_tenant_role's docstring). Grant yourself tenant#admin on
-# it directly against the RBAC store the same way any py-authz consumer
-# would, or create a service account instead (below) for automation.
+# Creating a tenant makes you its `admin`. For tenants someone else created, a
+# system role isn't enough: even a system#owner needs a role on the tenant to
+# see its details, tuples or model history. An owner can grant themselves one
+# with POST /operators/roles (below), which is recorded in the audit log.
 
 # Create a service account (the secret is shown exactly once):
 curl -s -X POST http://localhost:8000/api/v1/service-accounts \
@@ -246,11 +236,44 @@ curl -s http://localhost:8000/readyz   # Postgres + Redis + OpenFGA; 503 if any 
 # /health is an alias of /readyz (it now returns 503, not 200, when degraded).
 ```
 
-Every route, its required role, and its request/response shape is in
-[`docs/todos/09_control_panel.md`](todos/09_control_panel.md) §2.3, and
-concretely in [`py_authz/control_plane/routes/`](../py_authz/control_plane/routes/)
-— each route module is a thin wrapper, so the fastest way to see exactly
-what a route does is to read it directly.
+### Routes
+
+All under `/api/v1`. Roles form a chain, so a higher one always satisfies a
+lower one: `owner → admin → operator → auditor → viewer`. System roles don't
+apply inside tenants, except where the table says so.
+
+| Route | Needs |
+| --- | --- |
+| `GET /auth/me` | any valid credential |
+| `GET /tenants` | `system#auditor` |
+| `POST /tenants` | `system#operator` |
+| `GET /tenants/{tenant_id}` | `tenant#auditor` |
+| `DELETE /tenants/{tenant_id}` | `tenant#admin` or `system#owner` |
+| `POST /tenants/{tenant_id}/provision` | `tenant#admin` |
+| `GET /tenants/{tenant_id}/tuples` | `tenant#auditor` |
+| `POST /tenants/{tenant_id}/grants`, `…/revokes` | `tenant#admin` |
+| `GET /tenants/{tenant_id}/models/history` | `tenant#auditor` |
+| `POST /tenants/{tenant_id}/models/rollback` | `tenant#admin` |
+| `GET /models` | `system#viewer` |
+| `POST /models/sync?tenant_id=` | `tenant#admin` |
+| `GET /migrations`, `/migrations/{job_id}` | `system#auditor` |
+| `POST /migrations` | `system#operator` |
+| `/onboarding/template`, `/preview`, `/apply`, `/jobs`, `/jobs/{job_id}` | `system#operator`, and see [§9](#who-may-do-it) |
+| `GET /service-accounts` | `system#auditor` |
+| `POST /service-accounts`, `DELETE …/{account_id}`, `POST …/{account_id}/rotate` | `system#admin` |
+| `GET /operators` | `system#auditor` |
+| `GET /operators/roles` | `system#auditor`; for a tenant's roles, `tenant#auditor` or `system#owner` |
+| `POST`, `DELETE /operators/roles` | `system#owner`; for a tenant's roles, also a `tenant#owner`, or a `tenant#admin` for roles below admin |
+| `GET /audit-logs` | `system#auditor`; with `tenant_id=`, `tenant#auditor` is enough |
+| `GET /cache/stats` | `system#auditor` |
+| `POST /cache/invalidate` | `system#operator` |
+| `GET /metrics` | `system#auditor` |
+
+A service account also needs the matching scope
+([`scopes.py`](../py_authz/control_plane/scopes.py)). Request and response
+shapes are in `control-panel/openapi.json`, or on the API's own `/docs` page
+if you set `CONTROL_PLANE_EXPOSE_DOCS=true` (it needs no sign-in, so keep it off
+in production).
 
 ---
 
@@ -264,7 +287,8 @@ Next.js *server* attaches `Authorization: Bearer <token>` when it calls
 this API. See [`../control-panel/README.md`](../control-panel/README.md)
 for its architecture.
 
-With the backend already running (steps 1–6 above):
+With the backend already running (steps 1–6 above), and Node 26 and pnpm 12
+installed:
 
 ```bash
 cd control-panel
@@ -278,9 +302,9 @@ pnpm dev
 ```
 
 Open `http://localhost:3001`, sign in with the same Keycloak
-credentials used above (`alice`/`alice` against the bundled dev realm, and the code from `make otp`) —
-the break-glass bootstrap fires on this first login exactly like it does
-for the `curl`-driven `GET /auth/me` in step 5, landing you as
+credentials used above (`alice`/`alice` against the bundled dev realm, and the code from `make otp`);
+if you skipped the `curl` calls in step 7, the break-glass bootstrap fires on
+this first sign-in instead, landing you as
 `system#owner`.
 
 ### Panel types come from the API's OpenAPI schema
@@ -427,8 +451,8 @@ secret manager, and use a realm that holds only the users py-authz should
 manage.
 
 The values above are the bundled dev realm's. Keycloak imports that file
-only when the realm doesn't exist, so a dev container from before this
-release doesn't have the client: recreate it (this discards its data)
+only when the realm doesn't exist, so an older dev container may lack the
+client or its scope: recreate it (this discards its data)
 with `docker compose up -d --force-recreate keycloak`, or add the client
 by hand.
 
@@ -452,7 +476,7 @@ any other app there. Limiting it to the panel's client wouldn't be safe: a
 session started in another app with only a password would also open the
 panel.
 
-A dev Keycloak from before this release isn't updated by itself, see
+A dev Keycloak from before 2.5.0 isn't updated by itself, see
 [Styling the sign-in pages](#styling-the-sign-in-pages) for recreating it.
 For a realm that is already in use, in Keycloak's admin console:
 
@@ -488,10 +512,10 @@ Never import that file into a Keycloak others can reach.
 `docker/keycloak/themes/py-authz` gives Keycloak's sign-in, password and
 error pages the control panel's look, including dark mode. It holds only
 styles, wording, images and a script that labels two fields: the page
-templates are Keycloak's own
-(`keycloak.v2`, Keycloak 24 or later), so upgrades have nothing to merge.
+templates are Keycloak's own (`keycloak.v2`), so upgrades have no templates to
+merge. It is tested with Keycloak 26.8; check the pages after an upgrade.
 
-The dev realm uses it. A dev container from before this release has
+The dev realm uses it. A dev container from before 2.4.0 has
 neither the theme nor the setting. `docker compose up -d keycloak`
 recreates it, which **discards its data**: the realm is imported again, and
 `alice` gets a new `sub`, so update `CONTROL_PLANE_BREAK_GLASS_SUBJECT`.
@@ -509,12 +533,10 @@ change the variables at the top of `login/resources/css/py-authz.css` and
 
 ## 10. Next steps
 
-- **Rate limiting / secrets hardening.** Already shipped (CP-16, CP-17)
-  — the service-account secret-verification path locks out after
-  repeated failures per (account id, client /24 or /64), so a source
-  guessing secrets locks out only itself (SEC3-13), and each lockout logs
-  a `service_account_lockout` warning to alert on. A revoked/rotated
-  secret's hash is actually invalidated, not just flagged. Behind a
+- **Service-account lockout.** Repeated wrong secrets lock out that account
+  for that client network (/24 or /64) only, so a source guessing secrets
+  locks out only itself. Each lockout logs a `service_account_lockout`
+  warning to alert on. Behind a
   reverse proxy, run uvicorn with `--proxy-headers
   --forwarded-allow-ips=<proxy>` so the lockout sees the real client
   address.
@@ -530,11 +552,16 @@ change the variables at the top of `login/resources/css/py-authz.css` and
   A network over the last limit can't try more service-account secrets.
   Operators' tokens and secrets accepted recently keep working, because
   everyone using the panel shares its address.
-- **One migration per tenant at a time.** Starting another answers 409,
-  on every instance. If the API is killed during a migration, its next start
-  marks the job failed and lifts the block.
+- **One migration per tenant at a time.** Starting another answers 409.
+  If the API is killed during a migration, its next start marks the job failed and lifts the block.
 - **Redis outages.** Limits and lockouts are then counted per API process
   until Redis is back; sign-in keeps working.
+- **Monitoring.** `/livez` and `/readyz` are for probes.
+  `CONTROL_PLANE_PROMETHEUS_METRICS=true` (needs the `prometheus` extra) serves
+  `/metrics`; keep it off the public network or set
+  `CONTROL_PLANE_METRICS_TOKEN`. `CONTROL_PLANE_OTEL=true` adds OpenTelemetry
+  server spans. What to alert on is in
+  [`architecture.md`](architecture.md#observability).
 - **Production deployment.** This doc is a local dev walkthrough. For
   anything beyond that: run behind TLS termination, don't reuse the dev
   Keycloak realm/credentials, and read `ControlPlaneSettings`'s own
@@ -542,9 +569,9 @@ change the variables at the top of `login/resources/css/py-authz.css` and
   limit thresholds). The frontend's own `SESSION_SECRET` needs the same
   treatment — a real random value, not the placeholder in
   `.env.local.example`.
-- **Scaling to more than one control-plane API instance.** `JobRunner`
-  (CP-7, backing the Migrations screen's job progress) and the default
-  `InMemoryRateLimiter` (CP-16) are both single-process by design for
-  v1 — configure `CONTROL_PLANE_REDIS_URL` for the rate limiter and the
-  request limits to share state across instances; a real job queue for `control_plane_jobs`
-  would be new work if that ever becomes the bottleneck.
+- **Run one API instance.** Migrations and onboarding run inside the API
+  process, and an instance that starts marks every unfinished job as failed,
+  including one that another instance is still running. So don't run several,
+  and let the old one stop before the new one starts when you deploy. Limits,
+  lockouts and provisioning locks can be shared through
+  `CONTROL_PLANE_REDIS_URL`, but jobs can't yet.

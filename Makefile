@@ -176,8 +176,7 @@ test-live: ## Run tests/live against an already-running stack (see services-up) 
 # ----------------------------------------------------------
 # NOTE: these target PyPI, which py-authz is not yet published to (see
 # REL-9 in docs/todos/) — they will fail with "No matching distribution
-# found" until that ships. If you have access to this (currently private)
-# repo, install a tagged release from Git instead — see README.md's
+# found" until that ships. Install a tagged release from Git instead — see README.md's
 # Installation section for the working `pip install ... @ git+https://...`
 # form.
 

@@ -1,5 +1,11 @@
 # Audit backlogs
 
+> These are dated records, kept for the reasoning and for the IDs (`REL3-10`,
+> `CP-20`, …) that code comments and release notes refer to. They describe the
+> code as it was when each was written, so file references, version numbers and
+> claims such as "the repository is private" may no longer hold. For how things
+> work now, see [`docs/`](../) and the root [README](../../README.md).
+
 Each numbered pair is one audit: `NN_<topic>.md` holds the findings with
 evidence and code references; `NN_<topic>_todos.md` is the execution
 checklist (IDs match across the pair, and each todos file carries a status
@@ -15,7 +21,7 @@ integrations, testing, and operational readiness. Both group findings
 into four backlogs by concern area rather than by feature. `01`–`04`
 below is the first pass (filed 2026-08-31, fully shipped); `05`–`08`,
 further down, is the second pass (filed 2026-09-02 against the resulting
-1.3.0 tree, not yet executed).
+1.3.0 tree, also fully shipped).
 
 | Pair | Topic | Status stamp lives in |
 | ---- | ----- | --------------------- |
