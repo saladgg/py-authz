@@ -5,6 +5,43 @@ Breaking changes and upgrade steps for each release are collected in
 
 <!-- version list -->
 
+## v2.5.0 (2027-01-01)
+
+### Bug Fixes
+
+- Keep revoked access out of the cache and limit request bodies
+  ([#34](https://github.com/saladgg/py-authz/pull/34),
+  [`6a141aa`](https://github.com/saladgg/py-authz/commit/6a141aa3a6c0578d893861f0063c32bcae399c22))
+
+- **panel**: Time out a hanging API and refresh tokens once
+  ([#34](https://github.com/saladgg/py-authz/pull/34),
+  [`6a141aa`](https://github.com/saladgg/py-authz/commit/6a141aa3a6c0578d893861f0063c32bcae399c22))
+
+### Features
+
+- Batch bulk checks and refuse overlapping migrations
+  ([#34](https://github.com/saladgg/py-authz/pull/34),
+  [`6a141aa`](https://github.com/saladgg/py-authz/commit/6a141aa3a6c0578d893861f0063c32bcae399c22))
+
+- Limit control-plane requests and ride out Redis and IdP outages
+  ([#34](https://github.com/saladgg/py-authz/pull/34),
+  [`6a141aa`](https://github.com/saladgg/py-authz/commit/6a141aa3a6c0578d893861f0063c32bcae399c22))
+
+- **keycloak**: Require two-factor sign-in in the dev realm
+  ([#34](https://github.com/saladgg/py-authz/pull/34),
+  [`6a141aa`](https://github.com/saladgg/py-authz/commit/6a141aa3a6c0578d893861f0063c32bcae399c22))
+
+- **panel**: Refresh the control panel's design and add a demo stack
+  ([#34](https://github.com/saladgg/py-authz/pull/34),
+  [`6a141aa`](https://github.com/saladgg/py-authz/commit/6a141aa3a6c0578d893861f0063c32bcae399c22))
+
+### Performance Improvements
+
+- **panel**: Keep operator and service-account names for a minute
+  ([#34](https://github.com/saladgg/py-authz/pull/34),
+  [`6a141aa`](https://github.com/saladgg/py-authz/commit/6a141aa3a6c0578d893861f0063c32bcae399c22))
+
+
 ## v2.4.0 (2026-12-22)
 
 ### Bug Fixes
