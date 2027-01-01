@@ -248,6 +248,10 @@ dev-seed: ## Add whatever demo data is missing to a running `make dev`
 dev-reset: ## Delete the demo realm, database and stores (stop `make dev` first)
 	uv run python scripts/dev_stack.py reset
 
+.PHONY: otp
+otp: ## Print the current 2FA code of the development accounts (alice and the demo operators)
+	@uv run python scripts/totp.py
+
 .PHONY: panel-install panel-dev panel-build panel-lint panel-typecheck panel-test panel-audit panel-check panel-types-check panel-e2e panel-e2e-watch
 
 panel-install: ## Install the control-panel frontend's dependencies (exactly as locked)

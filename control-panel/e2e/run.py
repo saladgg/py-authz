@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from local_realm import KEYCLOAK, RealmAdmin  # noqa: E402
 from seed_demo import PEOPLE  # noqa: E402
+from totp import secret  # noqa: E402
 
 OPENFGA = os.environ.get("FGA_API_URL", "http://localhost:8082")
 POSTGRES = os.environ.get("POSTGRES_DSN", "postgres://py_authz:py_authz@localhost:5433/py_authz")
@@ -174,6 +175,7 @@ async def main(playwright_args: list[str]) -> int:
                 "PANEL_URL": panel_url,
                 "API_URL": api_url,
                 "KEYCLOAK_URL": KEYCLOAK,
+                "DEV_TOTP_SECRET": secret(),
                 "KEYCLOAK_REALM": RUN,
                 "PYTHON": sys.executable,  # for specs that seed the demo data
             },

@@ -299,6 +299,29 @@ div.pf-v5-c-login__main-header {
   color: var(--pa-text);
 }
 
+/* "Use a different account": kept inside the card, or phones scroll sideways. */
+.kc-login-tooltip .kc-tooltip-text {
+  inset-inline: auto 0;
+  top: auto;
+  bottom: calc(100% + 0.25rem);
+  width: max-content;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  border-radius: calc(var(--pa-radius) * 0.6);
+  background: var(--pa-text);
+  color: var(--pa-card);
+  font-size: 0.75rem;
+}
+
+.kc-login-tooltip .kc-tooltip-text::after {
+  display: none;
+}
+
+.kc-login-tooltip:focus-visible .kc-tooltip-text {
+  visibility: visible;
+  opacity: 1;
+}
+
 .pf-v5-c-helper-text__item-text {
   font-size: 0.8125rem;
 }
@@ -317,12 +340,55 @@ div.pf-v5-c-login__main-header {
   font-size: 0.875rem;
 }
 
+/* ---- Setting up an authenticator ----------------------------------- */
+
+#kc-totp-settings {
+  margin: 0 0 1.25rem;
+  padding-inline-start: 1.25rem;
+  color: var(--pa-text);
+}
+
+#kc-totp-settings > li + li {
+  margin-top: 1rem;
+}
+
+#kc-totp-settings ul {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.125rem;
+  color: var(--pa-muted);
+  list-style: disc;
+}
+
+/* Scanners need dark on light with a margin, in dark mode too. */
+#kc-totp-secret-qr-code {
+  width: 11rem;
+  margin: 0.5rem 0;
+  padding: 0.25rem;
+  border: 1px solid var(--pa-border);
+  border-radius: calc(var(--pa-radius) * 0.8);
+  background: #fff;
+}
+
+#kc-totp-secret-key {
+  display: inline-block;
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: calc(var(--pa-radius) * 0.8);
+  background: var(--pa-subtle);
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
 /* ---- Buttons ------------------------------------------------------- */
 
 .pf-v5-c-form__actions {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  margin: 0;
+}
+
+.pf-v5-c-form__group.pf-m-action {
   margin: 0;
 }
 

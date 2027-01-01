@@ -19,10 +19,12 @@ import os
 from urllib.parse import urlsplit
 
 import httpx
+import totp
 
 #: Operator to system role. Each one's password is their username; alice
 #: gets in through break-glass. `bob` holds no role, to see the panel's
-#: "you need ..." states; `newcomer` must choose a password first.
+#: "you need ..." states; `newcomer` must choose a password and
+#: set up an authenticator first.
 OPERATORS = {"grace": "admin", "omar": "operator", "nadia": "auditor", "bob": None}
 PEOPLE = {**{name: [] for name in OPERATORS}, "newcomer": ["UPDATE_PASSWORD"]}
 
@@ -125,6 +127,7 @@ class Seeder:
                 "client_id": "py-authz-demo",
                 "username": username,
                 "password": username,
+                "totp": totp.code(),
             },
         )
         response.raise_for_status()

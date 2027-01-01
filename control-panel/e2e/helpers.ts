@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 
 /** Go from the panel's sign-in screen to Keycloak's. */
@@ -13,10 +15,26 @@ export async function submitCredentials(page: Page, user: string, password = use
   await page.locator("#kc-login").click();
 }
 
-/** Sign in through Keycloak's own login page. */
+/** The code an authenticator app would show now (RFC 6238). */
+export function totp(secret: Buffer | string = process.env.DEV_TOTP_SECRET!) {
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const digest = createHmac("sha1", secret).update(step).digest();
+  const number = digest.readUInt32BE(digest.at(-1)! & 0xf) & 0x7fffffff;
+  return String(number % 1_000_000).padStart(6, "0");
+}
+
+export async function submitCode(page: Page, code = totp()) {
+  await page.locator("#otp").fill(code);
+  await page.locator("#kc-login").click();
+}
+
+/** Sign in through Keycloak's own login page, with the development accounts'
+ * shared authenticator (`scripts/totp.py`). */
 export async function signIn(page: Page, user: string) {
   await openKeycloak(page);
   await submitCredentials(page, user);
+  await submitCode(page);
   await page.waitForURL("**/dashboard");
 }
 

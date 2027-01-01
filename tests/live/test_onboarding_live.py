@@ -32,6 +32,8 @@ from .conftest import (
 )
 from .test_control_plane_live import rbac_store_id  # noqa: F401 — fixture
 
+import totp  # isort: skip — in scripts/, which conftest puts on the path
+
 pytestmark = [requires_openfga, requires_postgres, requires_keycloak]
 
 REALM_FILE = Path(__file__).parents[2] / "docker/keycloak/realm.json"
@@ -71,7 +73,10 @@ class Realm:
             os.environ.get("KEYCLOAK_ADMIN", "admin"),
             os.environ.get("KEYCLOAK_ADMIN_PASSWORD", "admin"),
         )
-        body = json.loads(REALM_FILE.read_text()) | {"realm": self.name}
+        body = json.loads(REALM_FILE.read_text()) | {
+            "realm": self.name,
+            "otpPolicyCodeReusable": True,  # alice signs in more than once in 30 s
+        }
         self.http.post(f"{self.base}/admin/realms", json=body).raise_for_status()
 
     def _token(self, realm, client_id, username, password) -> str:
@@ -82,6 +87,7 @@ class Realm:
                 "client_id": client_id,
                 "username": username,
                 "password": password,
+                "totp": totp.code(),  # ignored for the admin, who has no 2FA
             },
         )
         resp.raise_for_status()

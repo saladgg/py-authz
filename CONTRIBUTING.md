@@ -11,6 +11,7 @@ make venv            # .venv with Python 3.13 (via uv)
 make install-dev     # install all dependencies including dev tools
 make setup           # both of the above, plus the panel and Playwright's browser
 make dev             # API + panel with demo data: http://localhost:3001, alice/alice
+make otp             # the 2FA code it asks for
 make format          # ruff format + ruff check --fix
 make format-check    # ruff format --check
 make lint            # ruff check + mypy

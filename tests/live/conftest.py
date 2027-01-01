@@ -33,13 +33,17 @@ and fully offline by default.
 import asyncio
 import contextlib
 import os
+import sys
 import uuid
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
 from py_authz.clients.openfga import OpenFGAClient
 from py_authz.core.exceptions import InvalidAuthzRequest
+
+sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 
 FGA_API_URL = os.environ.get("FGA_API_URL")
 KEYCLOAK_ISSUER = os.environ.get("KEYCLOAK_ISSUER")

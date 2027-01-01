@@ -36,14 +36,16 @@ make setup      # once: dependencies and Playwright's browser
 make dev        # services, API and panel, with demo data
 ```
 
-Open `http://localhost:3001`. Everyone's password is their username:
+Open `http://localhost:3001`. Everyone's password is their username,
+and `make otp` prints the 2FA code (or the key to add to your own
+authenticator app):
 
 | Sign in as | To see |
 | --- | --- |
 | `alice` | everything (`system#owner`) |
 | `grace`, `omar`, `nadia` | the panel as an admin, operator and auditor |
 | `bob` | what someone with no role is told |
-| `newcomer` | Keycloak's first sign-in: choosing a password |
+| `newcomer` | Keycloak's first sign-in: setting up an authenticator, then a password |
 
 The demo has its own Keycloak realm, database and OpenFGA stores, so your
 `.env`, `.env.local` and other data aren't used or changed. It stays

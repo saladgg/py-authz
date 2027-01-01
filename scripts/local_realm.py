@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 import httpx
+import totp
 
 ROOT = Path(__file__).resolve().parents[1]
 KEYCLOAK = os.environ.get("KEYCLOAK_URL", "http://localhost:8081")
@@ -43,10 +44,13 @@ class RealmAdmin:
 
     async def create(self, name: str, people: dict[str, list[str]]) -> None:
         """A copy of the dev realm called `name`, plus `people`: username to
-        required actions. Everyone's password is their username."""
+        required actions. Everyone's password is their username, and all but
+        `newcomer` have the development authenticator (`scripts/totp.py`)."""
         await self._sign_in()
         realm = json.loads((ROOT / "docker/keycloak/realm.json").read_text())
         realm["realm"] = name
+        # Scripts and tests sign in several times within one code's 30 seconds.
+        realm["otpPolicyCodeReusable"] = True
         alice = next(u for u in realm["users"] if u["username"] == "alice")
         realm["users"] += [
             alice
@@ -54,7 +58,10 @@ class RealmAdmin:
                 "username": person,
                 "firstName": person.capitalize(),
                 "email": f"{person}@example.com",
-                "credentials": [{"type": "password", "value": person, "temporary": False}],
+                "credentials": [
+                    {"type": "password", "value": person, "temporary": False},
+                    *([] if person == "newcomer" else [totp.credential()]),
+                ],
                 "requiredActions": actions,
             }
             for person, actions in people.items()

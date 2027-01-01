@@ -187,9 +187,9 @@ async def run(*, with_seed: bool) -> None:
             await seed(api_url, ISSUER)
         print(
             f"\n  Panel  {panel_url}   (API {api_url}, log .dev/api.log)\n"
-            "  Sign in with the username as the password:\n"
+            "  Sign in with the username as the password, and the code from `make otp`:\n"
             "    alice (owner), grace (admin), omar (operator), nadia (auditor),\n"
-            "    bob (no role), newcomer (must choose a password)\n"
+            "    bob (no role), newcomer (must set up 2FA and a password)\n"
             "  Ctrl-C stops both; the data stays until `make dev-reset`.\n",
             flush=True,
         )
