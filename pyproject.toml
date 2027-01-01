@@ -13,6 +13,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "License :: OSI Approved :: MIT License",
     "Topic :: Security",
     "Topic :: Internet :: WWW/HTTP :: Session",
@@ -144,6 +145,8 @@ test = [
   "pytest-cov>=7.1.0",
   "pytest-asyncio>=1.4.0",
   "Faker>=40.37.0",
+  # Starlette's TestClient runs on it; the library itself uses httpx.
+  "httpx2>=2.18.4",
   # In-memory span exporter for the DX3-20 tracing tests.
   "opentelemetry-sdk>=1.30",
 ]
@@ -231,6 +234,7 @@ pythonpath = ["."]
 testpaths = ["tests"]
 python_files = "test_*.py"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra -q --cov=py_authz --cov-report=term-missing -v"
 
 [tool.coverage.run]

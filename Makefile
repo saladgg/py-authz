@@ -53,8 +53,8 @@ setup: install-dev panel-install ## First-time local setup: Python and panel dep
 	@echo "Ready. 'make dev' starts everything with demo data."
 
 .PHONY: venv
-venv: ## Create a virtual environment with Python 3.13
-	uv venv --python 3.13 --python-preference only-managed
+venv: ## Create a virtual environment with Python 3.15
+	uv venv --python 3.15
 
 .PHONY: install
 install: ## Install production dependencies
@@ -280,8 +280,8 @@ panel-e2e-watch: export SLOW_MO ?= 250
 panel-e2e-watch: WATCH_ARGS = --headed
 panel-e2e-watch: panel-e2e ## panel-e2e in a visible browser, slowed down to follow (SLOW_MO=ms to change)
 
-panel-types-check: ## Fail if src/lib/api-schema.ts is stale against openapi.json
-	cd control-panel && pnpm gen:types && git diff --exit-code -- src/lib/api-schema.ts
+panel-types-check: ## Fail if src/lib/api-schema is stale against openapi.json
+	cd control-panel && pnpm gen:types && git diff --exit-code -- src/lib/api-schema
 
 panel-audit: ## Scan the control-panel's production dependencies for known vulnerabilities
 	cd control-panel && pnpm audit --prod

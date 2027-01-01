@@ -369,8 +369,8 @@ class OnboardingPlanner:
             logger.error(json.dumps({"event": "onboarding_keycloak_refused", "error": str(exc)}))
             plan.log.error(
                 "keycloak_access",
-                "Keycloak refused the provisioning client. Check its credentials and its "
-                "realm-management roles",
+                "Keycloak refused the provisioning client. Check its credentials, its "
+                "realm-management roles and, from Keycloak 26.8.2, its kc-admin-api client scope",
                 "users",
             )
 

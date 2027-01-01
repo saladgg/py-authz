@@ -1,6 +1,5 @@
 import uuid
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from os.path import commonprefix
 
 from py_authz.cache.base import BaseCache
 from py_authz.utils.deps import REDIS_CLIENT_DEFAULTS, require_redis
@@ -249,7 +248,7 @@ class RedisCache(BaseCache):
         if not key_prefixes or not all(key_prefixes):
             raise ValueError("key_prefixes must be non-empty — use clear() to delete everything")
         full = tuple(self._prefix + p for p in key_prefixes)
-        return await self._delete_matching(f"{_glob_escape(commonprefix(full))}*", full)
+        return await self._delete_matching(f"{_glob_escape(_common_prefix(full))}*", full)
 
     async def _delete_matching(self, pattern: str, prefixes: tuple[str, ...] = ()) -> int:
         """`SCAN` with a large `COUNT` and `UNLINK` in batches (REL3-18) —
@@ -295,6 +294,17 @@ for i = 2, #KEYS do
 end
 return 1
 """
+
+
+def _common_prefix(texts: Collection[str]) -> str:
+    """The longest text that every one of `texts` starts with."""
+    first, last = min(texts), max(texts)
+    length = 0
+    for a, b in zip(first, last, strict=False):
+        if a != b:
+            break
+        length += 1
+    return first[:length]
 
 
 def _glob_escape(value: str) -> str:

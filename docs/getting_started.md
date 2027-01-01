@@ -23,7 +23,7 @@ pip install "py-authz[all]"
 Using [`uv`](https://github.com/astral-sh/uv) for development:
 
 ```bash
-make venv          # .venv with Python 3.13
+make venv          # .venv with Python 3.15
 make install-dev
 ```
 

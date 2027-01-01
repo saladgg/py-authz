@@ -25,7 +25,7 @@ services:
     # unpinned `openfga/openfga` floats to whatever the maintainers push
     # next with zero reproducibility or review point in this repo. Bump
     # deliberately via PR.
-    image: openfga/openfga:v1.19.0
+    image: openfga/openfga:v1.23.1
     container_name: openfga
     command: run
     depends_on:
@@ -58,7 +58,7 @@ services:
 
   openfga-migrate:
     # Creates/upgrades OpenFGA's tables, then exits; `openfga` waits for it.
-    image: openfga/openfga:v1.19.0
+    image: openfga/openfga:v1.23.1
     container_name: openfga-migrate
     command: migrate
     environment:
@@ -70,7 +70,7 @@ services:
 
   keycloak:
     # Patch-pinned like every other image here (SEC2-9, REL3-23).
-    image: quay.io/keycloak/keycloak:26.0.8
+    image: quay.io/keycloak/keycloak:26.8.4
     container_name: keycloak
     command: ["start-dev", "--import-realm"]
     environment:
@@ -99,7 +99,7 @@ services:
 
   redis:
     # Pinned to a specific patch tag, not a floating major (see SEC2-9).
-    image: redis:7.4.11-alpine
+    image: redis:8.12.2-alpine
     container_name: redis
     ports:
       - "6380:6379" # Host: 6380 → Redis (avoids colliding with a locally
@@ -113,7 +113,7 @@ services:
 
   postgres:
     # Pinned to a specific patch tag, not a floating major (see SEC2-9).
-    image: postgres:16.15-alpine
+    image: postgres:16.16-alpine
     container_name: postgres
     environment:
       POSTGRES_USER: py_authz

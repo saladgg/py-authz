@@ -50,7 +50,7 @@ async def _fetch_token() -> str:
     """One token for the whole module: Keycloak takes each code only once."""
     if not _tokens:
         response = await _password_grant(totp=totp.code(KEYCLOAK_TEST_TOTP_SECRET))
-        if response.status_code == 401:  # an earlier run used this code
+        if response.status_code in (400, 401):  # an earlier run used this code
             await asyncio.sleep(totp.PERIOD - time.time() % totp.PERIOD + 1)
             response = await _password_grant(totp=totp.code(KEYCLOAK_TEST_TOTP_SECRET))
         response.raise_for_status()
@@ -138,5 +138,6 @@ async def test_a_password_without_a_code_gets_no_token():
     response = await _password_grant()
     await asyncio.sleep(1.1)
 
-    assert response.status_code == 401
+    assert response.status_code in (400, 401)  # 401 before Keycloak 26.6
+    assert response.json()["error"] == "invalid_grant"
     assert "access_token" not in response.json()

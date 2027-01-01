@@ -359,14 +359,16 @@ div.pf-v5-c-login__main-header {
   list-style: disc;
 }
 
-/* Scanners need dark on light with a margin, in dark mode too. */
+/* Scanners need dark on light with a margin, in dark mode too. Shown at its
+   own size where it fits, which keeps the squares sharp. */
 #kc-totp-secret-qr-code {
-  width: 11rem;
+  max-width: 100%;
   margin: 0.5rem 0;
   padding: 0.25rem;
   border: 1px solid var(--pa-border);
   border-radius: calc(var(--pa-radius) * 0.8);
   background: #fff;
+  box-shadow: none;
 }
 
 #kc-totp-secret-key {
