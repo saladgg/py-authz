@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/saladgg/py-authz/actions/workflows/ci.yml/badge.svg)](https://github.com/saladgg/py-authz/actions/workflows/ci.yml)
 [![Release](https://github.com/saladgg/py-authz/actions/workflows/release.yml/badge.svg)](https://github.com/saladgg/py-authz/actions/workflows/release.yml)
-[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.12%20to%203.15-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Version](https://img.shields.io/static/v1?label=version&message=2.5.0&color=blueviolet)](CHANGELOG.md)
 [![Status](https://img.shields.io/badge/status-not%20yet%20on%20PyPI-lightgrey.svg)](https://github.com/saladgg/py-authz/releases)
@@ -14,7 +14,7 @@
 [![Package manager: uv](https://img.shields.io/badge/pkg%20manager-uv-de5f7c.svg)](https://github.com/astral-sh/uv)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-fe5196.svg)](https://www.conventionalcommits.org)
 
-**py-authz** is a framework-agnostic, async-first authorization library for Python powered by [OpenFGA](https://openfga.dev), with optional identity provider integrations (e.g., Keycloak). It provides a clean public API, a declarative modeling layer, pluggable caching and storage, optional adapters for FastAPI and Keycloak, audit logging, and first-class multi-tenant support.
+**py-authz** is a framework-agnostic, async-first authorization library for Python powered by [OpenFGA](https://openfga.dev), with optional identity provider integrations (Keycloak or any OIDC provider). It provides a clean public API, a declarative modeling layer, pluggable caching and storage, optional adapters for FastAPI, Django, Flask and ASGI, audit logging, and first-class multi-tenant support.
 
 > "Is this user allowed to do X on Y?" — in one line, anywhere in your stack.
 
@@ -29,7 +29,7 @@
 - [Declarative Modeling](#declarative-modeling)
 - [FastAPI Integration](#fastapi-integration)
 - [Synchronous Code (Django, Flask, scripts)](#synchronous-code-django-flask-scripts)
-- [Keycloak JWT Validation](#keycloak-jwt-validation)
+- [Keycloak and OIDC JWT Validation](#keycloak-and-oidc-jwt-validation)
 - [Caching](#caching)
 - [More Queries](#more-queries)
 - [Tracing](#tracing)
@@ -46,7 +46,7 @@
 
 ## Features
 
-- **Async-first core** — every public method is a coroutine; designed for modern Python stacks.
+- **Async-first core** — `Authz` methods are coroutines, and `SyncAuthz` offers the same ones to synchronous code.
 - **Framework-agnostic** — a minimal core (`httpx`, `attrs`, `anyio`) with optional adapters, so the library fits any web framework.
 - **Declarative modeling** — define resources and relations as Python classes; the generator emits an [OpenFGA v1.1](https://openfga.dev/docs/concepts) schema for you.
 - **Model sync & diff** — ships a `ModelSync` that diffs the local model against OpenFGA and uploads only when something changed.
@@ -55,13 +55,15 @@
 - **Multi-tenant** — `MultiTenantAuthz` resolves tenants to OpenFGA stores and can auto-provision new tenants atomically.
 - **FastAPI adapter** — `require_dependency` (Depends-style) and `require_fastapi` (decorator) plus a request-context middleware.
 - **Django, DRF, Flask and ASGI adapters** — a view decorator, a DRF permission class, a Flask decorator and `before_request` check, and a plain ASGI middleware, all with the same 401/403/503/500 behaviour.
-- **Keycloak adapter** — `KeycloakJWTValidator` fetches JWKS and validates RS256 tokens into `Identity` objects.
+- **Keycloak and OIDC** — `KeycloakJWTValidator` and the generic `OIDCJWTValidator` fetch JWKS and validate RS256 tokens into `Identity` objects.
 - **Audit logging** — optional structured audit trail of every authorization decision.
-- **Retry & resilience** — the OpenFGA HTTP client uses `httpx` with exponential backoff on transient errors.
-- **Strong typing** — full `mypy` coverage and `ruff` (E, F, I, UP, B, C4, SIM, S) enforced in CI.
+- **Retry & resilience** — transient OpenFGA errors are retried with exponential backoff, and a failing cache is skipped instead of failing checks.
+- **Metrics & tracing** — optional Prometheus exporter and OpenTelemetry spans.
+- **Testkit** — `make_fake_authz()` runs your models in memory, so unit tests need no OpenFGA.
+- **Strong typing** — fully type-hinted (`py.typed`), with `mypy` and `ruff` enforced in CI.
 - **CLI tooling** — `py-authz generate-model` (JSON or DSL), `sync`, `diff`, `check`
-  and `test` (OpenFGA model-test YAML) for CI pipelines.
-- **Control-plane API + web UI** — optional FastAPI service (`py_authz.control_plane`) for operating a deployment over HTTP: tenant CRUD, model sync/rollback, migrations, audit querying, service accounts, and a dogfooded operator RBAC model — plus a Next.js frontend (`control-panel/`) on top of it.
+  and `test` (OpenFGA model-test YAML) for CI pipelines, plus `migrate`, `db` and `audit` for operations.
+- **Control-plane API + web UI** — optional FastAPI service (`py_authz.control_plane`) for operating a deployment over HTTP: tenant CRUD and onboarding from a template, model sync/rollback, migrations, audit querying, service accounts, and a dogfooded operator RBAC model — plus a Next.js frontend (`control-panel/`) on top of it.
 
 ---
 
@@ -70,14 +72,13 @@
 Layered design — a framework-agnostic core with optional adapters:
 
 ```
-adapters/ (FastAPI, Keycloak)  →  api.py (Authz, MultiTenantAuthz)
-    →  core/enforcement.py (AuthzEngine)  →  clients/openfga.py (HTTP to OpenFGA)
-```
-
-```
             ┌────────────────────────┐
-            │  Authz (public API)    │  ← enforce / can / require / sync_model
+            │  adapters/             │  ← FastAPI, Django, DRF, Flask, ASGI, OIDC/Keycloak
             └──────────┬─────────────┘
+                       │
+            ┌──────────▼─────────────┐
+            │  Authz (public API)    │  ← enforce / can / require / grant / list / sync_model
+            └──────────┬─────────────┘     (SyncAuthz wraps it for synchronous code)
                        │
             ┌──────────▼─────────────┐
             │  AuthzEngine           │  ← validate → cache? → OpenFGA → audit? → return
@@ -87,11 +88,12 @@ adapters/ (FastAPI, Keycloak)  →  api.py (Authz, MultiTenantAuthz)
             │  OpenFGAClient (HTTP)  │
             └────────────────────────┘
 
-     modeling/   — ResourceModel + Relation → generated OpenFGA schema
-     cache/      — InMemoryCache, RedisCache (pluggable via BaseCache)
-     storage/    — TenantStore, ModelRegistry (Postgres, Redis, hybrid)
-     adapters/   — FastAPI decorators, Keycloak JWT validator
-     core/       — tenant manager, resolver, migrations, locks
+     modeling/      — ResourceModel + Relation → generated OpenFGA schema
+     cache/         — InMemoryCache, RedisCache (pluggable via BaseCache)
+     storage/       — TenantStore, ModelRegistry (Postgres, Redis, hybrid)
+     audit/         — audit events, Postgres and batching loggers
+     core/          — engine, tenant manager, model sync, migrations, locks, metrics, tracing
+     control_plane/ — optional management API on top of all of this
 ```
 
 Key components:
@@ -99,69 +101,52 @@ Key components:
 | Module | Purpose |
 | ------ | ------- |
 | [`py_authz/api.py`](py_authz/api.py) | `Authz` (single-tenant) and `MultiTenantAuthz` public entry points. |
+| [`py_authz/sync.py`](py_authz/sync.py) | `SyncAuthz` — the same methods, blocking, for synchronous code. |
 | [`py_authz/core/enforcement.py`](py_authz/core/enforcement.py) | `AuthzEngine` — validate → cache → OpenFGA → audit. |
 | [`py_authz/core/types.py`](py_authz/core/types.py) | Frozen `Identity`, `Resource`, `AuthzRequest` dataclasses. |
 | [`py_authz/modeling/base.py`](py_authz/modeling/base.py) | `ResourceModel` metaclass + `Relation` declarative API. |
+| [`py_authz/modeling/conditions.py`](py_authz/modeling/conditions.py) | `Condition` — attribute-based rules (CEL). |
 | [`py_authz/modeling/generator.py`](py_authz/modeling/generator.py) | Emits OpenFGA JSON schema from registered models. |
-| [`py_authz/core/model_sync.py`](py_authz/core/model_sync.py) | Diffs local model against OpenFGA and uploads on change. |
+| [`py_authz/core/model_lifecycle.py`](py_authz/core/model_lifecycle.py) | Validates, diffs and uploads a model, and records its version. |
 | [`py_authz/core/tenant_manager.py`](py_authz/core/tenant_manager.py) | Atomic tenant provisioning with distributed locks. |
 | [`py_authz/clients/openfga.py`](py_authz/clients/openfga.py) | `httpx`-backed OpenFGA client with retries. |
-| [`py_authz/adapters/fastapi.py`](py_authz/adapters/fastapi.py) | Depends + decorator enforcement, request-id middleware. |
-| [`py_authz/adapters/keycloak.py`](py_authz/adapters/keycloak.py) | `KeycloakJWTValidator` (JWKS + RS256). |
+| [`py_authz/adapters/`](py_authz/adapters/) | Web framework adapters, and `OIDCJWTValidator` / `KeycloakJWTValidator`. |
+| [`py_authz/testkit.py`](py_authz/testkit.py) | `make_fake_authz()` — unit-test your permissions without OpenFGA. |
+
+[`docs/architecture.md`](docs/architecture.md) has the details.
 
 ---
 
 ## Installation
 
-Requires **Python 3.12+** (CI tests 3.12 to 3.15).
+Runs on **Python 3.12 to 3.15**, all tested in CI. 3.15 is recommended for new
+projects; 3.12 is the oldest version supported.
 
-> **Not yet on PyPI, and this repo is currently private.** The commands
-> below are how installation will work once `py-authz` is published to
-> PyPI (tracked as REL-9 in [`docs/todos/`](docs/todos/)) — until then,
-> `pip install py-authz` will fail with "No matching distribution found".
-> If you have access to this repository, install a tagged release
-> directly from Git instead (requires your GitHub credentials to be
-> configured for `git`, e.g. via SSH or a PAT):
->
-> ```bash
-> pip install "py-authz[all] @ git+https://github.com/saladgg/py-authz.git@v2.5.0"
-> ```
->
-> Swap `[all]` for any extra below, and the `@v…` tag for the release you want
-> (see [Releases](https://github.com/saladgg/py-authz/releases)).
+Not on PyPI yet, so `pip install py-authz` fails with "No matching
+distribution found" (tracked as REL-9 in [`docs/todos/`](docs/todos/)).
+Install a [release](https://github.com/saladgg/py-authz/releases) from Git:
 
 ```bash
-# Core only (httpx, attrs, anyio)
-pip install py-authz
-
-# With FastAPI adapter
-pip install "py-authz[fastapi]"
-
-# With Redis cache
-pip install "py-authz[redis]"
-
-# With Postgres storage / audit
-pip install "py-authz[postgres]"
-
-# CLI tooling
-pip install "py-authz[cli]"
-
-# Prometheus exporter for the built-in metrics (py_authz.core.prometheus)
-pip install "py-authz[prometheus]"
-
-# OpenTelemetry spans + trace propagation to OpenFGA (bring your own SDK)
-pip install "py-authz[otel]"
-
-# Django / Django REST framework / Flask adapters (not in `[all]`)
-pip install "py-authz[django]"   # or [drf], [flask]
-
-# Everything
-pip install "py-authz[all]"
-
-# Control-plane API (FastAPI + Postgres + Redis + PyJWT + argon2-cffi) —
-# separate from `[all]`; see [Control-Plane API](#control-plane-api).
-pip install "py-authz[control-plane]"
+pip install "py-authz[all] @ git+https://github.com/saladgg/py-authz.git@v2.5.0"
 ```
+
+Without `[all]` you get the core only (`httpx`, `attrs`, `anyio`). Or name just
+the extras you need, such as `py-authz[fastapi,redis]`:
+
+| Extra | Adds |
+| ----- | ---- |
+| `fastapi` | FastAPI adapter |
+| `django`, `drf`, `flask` | Django, Django REST framework and Flask adapters (not in `all`) |
+| `keycloak` | JWT validation, for Keycloak and any other OIDC provider |
+| `redis` | Redis cache, tenant store and locks |
+| `postgres` | Postgres tenant store, model registry and audit log |
+| `cli` | YAML test files for `py-authz test` (the other commands don't need it) |
+| `prometheus` | Exporter for the built-in metrics (`py_authz.core.prometheus`) |
+| `otel` | OpenTelemetry spans and trace propagation to OpenFGA (bring your own SDK) |
+| `all` | `fastapi`, `redis`, `postgres`, `keycloak`, `prometheus`, `otel` and `cli` |
+| `control-plane` | The [control-plane API](#control-plane-api) (not in `all`) |
+
+The ASGI middleware and `SyncAuthz` need no extra.
 
 Using [`uv`](https://github.com/astral-sh/uv) (recommended for development):
 
@@ -216,7 +201,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-See [`examples/`](examples/) for end-to-end, runnable slices covering quickstart, modeling, caching, FastAPI, Keycloak, and multi-tenant.
+See [`examples/`](examples/) for end-to-end, runnable slices covering quickstart, modeling, caching, FastAPI, Keycloak, multi-tenancy, unit testing and the control plane.
 
 ---
 
@@ -414,9 +399,9 @@ app = AuthzMiddleware(app, async_authz, rule)
 
 ---
 
-## Keycloak JWT Validation
+## Keycloak and OIDC JWT Validation
 
-`KeycloakJWTValidator` fetches JWKS once and validates RS256 tokens into a normalized `Identity`.
+`KeycloakJWTValidator` fetches the JWKS, fetches it again when Keycloak rotates its keys, and validates RS256 tokens into a normalized `Identity`.
 
 ```python
 from py_authz.adapters.keycloak import KeycloakJWTValidator
@@ -432,11 +417,16 @@ identity = validator.to_identity(payload)  # Identity(id="user:<sub>")
 
 > Your OpenFGA tuples must use the same user string (`user:<sub>`), or override `to_identity` to normalize.
 
+For Auth0, Okta, Cognito and other providers, use `OIDCJWTValidator` from
+`py_authz.adapters.oidc`. It takes the same arguments and finds the JWKS
+through OIDC discovery.
+
 ---
 
 ## Caching
 
-Any `BaseCache` implementation plugs into the engine. A cache hit short-circuits the OpenFGA call.
+Any `BaseCache` implementation plugs into the engine. A cache hit short-circuits the OpenFGA call. Decisions live for 60 seconds
+unless you pass `cache_ttl=`.
 
 ```python
 from py_authz.cache.memory import InMemoryCache
@@ -448,7 +438,9 @@ engine = AuthzEngine(fga_client=client, cache=RedisCache(url="redis://localhost:
 ```
 
 Cache keys are deterministic per (user, action, resource type, resource id), so
-`Authz.grant`/`revoke` can invalidate the exact entry. The key format itself is
+`Authz.grant`/`revoke` can invalidate the exact entry. Pass
+`invalidate_identity_on_write=True` to drop all of that user's entries instead,
+which also covers relations the changed one implies. The key format itself is
 opaque (each field is length-prefixed so values containing separators can't
 collide; see `AuthzRequest.cache_key()`): don't parse it. To drop every entry
 for one user, build the prefix with `AuthzRequest.identity_prefix(user_id)`.
@@ -467,6 +459,13 @@ A change to a user drops that user's entries. Any other change (a group's
 members, a document's parent folder) drops all of them, since it can affect
 anyone. If your principals aren't `user:` or `service_account:`, pass
 `AuthzEngine(principal_types=["employee", ...])` to keep the first rule for them.
+
+A revoke also wins over a check that was already running: the older answer
+isn't cached. If the cache itself fails, checks go to OpenFGA, and after three
+failures in a row the cache is skipped and retried every five seconds.
+
+On Redis Cluster, give `RedisCache` a hash tag as its prefix, such as
+`RedisCache(..., prefix="{py_authz}:")`, so that all its keys share a slot.
 
 ---
 
@@ -580,14 +579,17 @@ Or, more commonly, via the CLI's `migrate` command (below) instead of calling
 py-authz deployment over HTTP — everything `MultiTenantAuthz`/
 `TenantManager`/`ModelSync`/`MigrationManager` already do, exposed as
 routes, plus the pieces the library never had on its own: service
-accounts (machine identities, argon2-hashed secrets), operator
-authentication/RBAC (dogfooded on py-authz itself — a `system`/`tenant`
+accounts (machine identities, argon2-hashed secrets), tenant onboarding
+from a YAML or JSON template (including Keycloak users, groups and roles),
+operator authentication/RBAC (dogfooded on py-authz itself — a `system`/`tenant`
 `owner → admin → operator → auditor → viewer` role chain), model version
-history/rollback, and audit-log querying.
+history/rollback, audit-log querying, and request limits.
 
-```bash
-pip install "py-authz[control-plane]"
-```
+To try it with demo data: `make setup`, then `make dev`, and open
+`http://localhost:3001`. Sign in as `alice`/`alice`; `make otp` prints the
+two-factor code.
+
+It needs the `control-plane` [extra](#installation).
 
 ```python
 from py_authz.control_plane.app import create_app
@@ -597,7 +599,7 @@ app = create_app()  # reads ControlPlaneSettings.from_env()
 
 A [`control-panel/`](control-panel/) Next.js frontend sits on top of it —
 a BFF (Backend-for-Frontend) session (the browser holds one httpOnly
-cookie, never a raw token) covering every screen: tenants, authorization
+cookie, never a raw token) covering every screen: tenants, onboarding, authorization
 models, migrations, service accounts, operators & roles, audit log,
 relationship explorer, and cache.
 
@@ -607,15 +609,14 @@ for every route, then running the frontend on top),
 [`examples/14_control_plane_api.py`](examples/14_control_plane_api.py)
 for the runnable half of the backend, and
 [`control-panel/README.md`](control-panel/README.md) for the frontend's
-own architecture. This feature (backend and frontend both) is tracked as
-fully shipped in
-[`docs/todos/09_control_panel_todos.md`](docs/todos/09_control_panel_todos.md).
+own architecture.
 
 ---
 
 ## CLI
 
-Installed as the `py-authz` script (requires the `cli` extra). Run `py-authz
+Installed as the `py-authz` script. `test` needs the `cli` extra for YAML
+files, and commands that use Postgres or Redis need that extra. Run `py-authz
 --help` or `py-authz <command> --help` for the full flag list, or
 `py-authz --version` to check the installed version.
 
@@ -660,8 +661,8 @@ py-authz audit purge --older-than 90d --yes
 Every command accepts its config either as a CLI flag or via an environment
 variable (a flag always wins) — `--store-id`/`FGA_STORE_ID`,
 `--api-url`/`FGA_API_URL`, `--model-id`/`FGA_MODEL_ID`, `migrate
---conn`/`TENANT_STORE_CONN`, and `db`/`audit --dsn`/`POSTGRES_DSN`. See `py-authz <command> --help` for the exact
-list per command.
+--conn`/`TENANT_STORE_CONN`, and `db`/`audit --dsn`/`POSTGRES_DSN`.
+See `py-authz <command> --help` for the exact list per command.
 
 ---
 
@@ -671,24 +672,28 @@ list per command.
 py-authz/
 ├── py_authz/
 │   ├── api.py                # Authz, MultiTenantAuthz (public entry points)
-│   ├── core/                 # Engine, types, exceptions, tenant manager, migrations
-│   ├── clients/              # OpenFGA HTTP client (httpx + retries)
-│   ├── modeling/             # ResourceModel, Relation, generator, registry
+│   ├── sync.py               # SyncAuthz, for synchronous code
+│   ├── testkit.py            # In-memory OpenFGA stand-in for unit tests
+│   ├── core/                 # Engine, types, exceptions, tenants, model sync, metrics, tracing
+│   ├── clients/              # OpenFGA client and credentials, Keycloak admin client
+│   ├── modeling/             # ResourceModel, Relation, Condition, generator, DSL, registry
 │   ├── cache/                # BaseCache, InMemoryCache, RedisCache
 │   ├── storage/              # TenantStore / ModelRegistry (Postgres, Redis, hybrid)
-│   ├── audit/                # Audit event types + Postgres logger
-│   ├── adapters/             # FastAPI, Keycloak integrations
-│   ├── validation/           # Request validation hooks
+│   ├── audit/                # Audit events, Postgres and batching loggers
+│   ├── adapters/             # FastAPI, Django, DRF, Flask, ASGI, OIDC/Keycloak
+│   ├── validation/           # Authorization model validation
 │   ├── cli/                  # py-authz CLI (env-var config via cli/config.py)
-│   ├── control_plane/        # Optional FastAPI management API (tenants, models, service accounts, RBAC)
-│   └── utils/                # deps loader, logging, retry
+│   ├── control_plane/        # Optional FastAPI management API (tenants, onboarding, models, service accounts, RBAC)
+│   └── utils/                # Optional-dependency loader, retry, circuit breaker
 ├── tests/                    # Mirrors source layout; pytest-asyncio auto mode
 ├── examples/                 # Runnable end-to-end examples
 ├── control-panel/            # Next.js frontend for py_authz.control_plane (separate deployable)
-├── docs/                     # Getting started + architecture notes
+├── docs/                     # Guides, upgrade notes, design notes, past audits
+├── docker/                   # API image, Keycloak realm and theme, Postgres init
+├── scripts/                  # Demo stack, 2FA codes, release checks
 ├── .github/workflows/        # CI + semantic-release
 ├── docker-compose.yml        # Dev OpenFGA/Keycloak/Redis/Postgres stack
-├── Makefile                  # venv / install / format / lint / test
+├── Makefile                  # Every task; `make help` lists them
 └── pyproject.toml
 ```
 
@@ -699,6 +704,7 @@ py-authz/
 ```bash
 make venv            # .venv with Python 3.15 (via uv)
 make install-dev     # install all dependencies including dev tools
+make help            # everything else
 ```
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full development setup,
@@ -720,7 +726,7 @@ uv run pytest tests/core/test_enforcement.py
 uv run pytest tests/core/test_enforcement.py -k "test_name"
 ```
 
-`tests/conftest.py` provides a `MockOpenFGAClient`, pre-built `Identity`/`Resource` fixtures, and an `AuthzEngine` wired to an in-memory cache for fast unit tests.
+`tests/conftest.py` provides a `MockOpenFGAClient`, pre-built `Identity`/`Resource` fixtures, and an `AuthzEngine` wired to an in-memory cache for fast unit tests. `make test-integration` runs `tests/live/` against real services; see [`CONTRIBUTING.md`](CONTRIBUTING.md#testing).
 
 ---
 
@@ -728,12 +734,14 @@ uv run pytest tests/core/test_enforcement.py -k "test_name"
 
 Releases are fully automated via [`python-semantic-release`](https://python-semantic-release.readthedocs.io). Merges to `main` with [Conventional Commits](https://www.conventionalcommits.org) trigger:
 
-1. Version bump in `pyproject.toml`.
+1. Version bump in `pyproject.toml` and this README.
 2. `CHANGELOG.md` generation.
 3. Git tag + GitHub release.
 4. `python -m build` sdist/wheel attached to the release.
 
 Commit tags: `feat` (minor), `fix` / `perf` / `refactor` (patch), plus `docs`, `chore`, `build`, `ci`, `test`, `style` (no release).
+
+Before upgrading, read [`docs/upgrading.md`](docs/upgrading.md).
 
 ---
 

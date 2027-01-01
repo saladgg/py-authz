@@ -17,7 +17,7 @@ them without rebuilding context.
 | `04_fastapi_app.py`       | FastAPI routes protected by `require_fastapi` (stubbed auth)|
 | `05_keycloak_fastapi.py`  | Real Keycloak JWT validation via `KeycloakAuthMiddleware`   |
 | `06_multitenant.py`       | `MultiTenantAuthz` with auto-provisioning per tenant        |
-| `07_explain_and_bulk.py`  | `engine.explain`, `engine.bulk_enforce`, `authz.grant/revoke` |
+| `07_explain_and_bulk.py`  | `engine.explain`, bulk checks, `authz.grant/revoke`           |
 | `08_list_objects.py`      | Inverse query — "which documents can alice view?"           |
 | `09_contextual_and_abac.py` | Per-request `contextual_tuples` and ABAC `context`        |
 | `10_unit_testing.py`      | `make_fake_authz()` — unit-test authz without OpenFGA       |
@@ -35,8 +35,8 @@ docker compose up -d openfga        # starts OpenFGA on :8082
 curl http://localhost:8082/healthz  # sanity check
 ```
 
-Note: the bundled `openfga` service uses an in-memory store, so data is wiped
-on container restart — re-run `seed.py` afterwards.
+Its data is kept in Postgres, which starts with it, so the seeded store survives
+a restart. Re-run `seed.py` after `docker compose down -v`.
 
 **Install the library with the extras you need:**
 
@@ -46,14 +46,11 @@ uv sync --extra all
 
 # Or with pip, from a fresh venv:
 pip install -e ".[all]"
-
-# Keycloak example additionally needs PyJWT with crypto:
-pip install "pyjwt[crypto]"
 ```
 
-The extras are `[project.optional-dependencies]` in `pyproject.toml`: `fastapi`, `redis`, `postgres`,
-`keycloak`, `cli`, `all`, `control-plane`. Only install what each example needs; the core library has no
-optional deps.
+The extras are `[project.optional-dependencies]` in `pyproject.toml`: see the
+[README](../README.md#installation) for the list. `all` covers every example except
+`14_control_plane_api.py`, which needs `control-plane`.
 
 ## One-time seed
 
@@ -94,7 +91,7 @@ uv run uvicorn examples.04_fastapi_app:app --reload
 curl -H "X-User-Id: alice" http://localhost:8000/documents/roadmap
 curl -H "X-User-Id: carol" -X PATCH http://localhost:8000/documents/roadmap  # 403
 
-# Keycloak + FastAPI (needs a real realm)
+# Keycloak + FastAPI (your own realm, or the dev one: see .env.example)
 export KEYCLOAK_ISSUER=https://auth.example.com/realms/myrealm
 export KEYCLOAK_AUDIENCE=my-client-id
 uv run uvicorn examples.05_keycloak_fastapi:app --reload
@@ -155,7 +152,7 @@ uv run uvicorn examples.14_control_plane_api:app --reload
 
      modeling/   — ResourceModel + Relation → generated OpenFGA schema
      cache/      — InMemoryCache, RedisCache (pluggable)
-     adapters/   — FastAPI decorators, Keycloak JWT validator
+     adapters/   — FastAPI, Django, DRF, Flask, ASGI, OIDC/Keycloak
      core/       — tenant manager, resolver, model sync/diff
 ```
 
@@ -195,13 +192,11 @@ only picks up registered classes.
   `ResourceModel` change.
 - **`InMemoryCache` is per-process.** Fine for a single-worker dev server;
   switch to `RedisCache` for multi-worker / multi-instance deployments.
-- **OpenFGA compose service is ephemeral.** Its default in-memory datastore
-  drops everything on restart — you'll need to re-seed.
 - **Tuple writes go through the library.** Use `OpenFGAClient.write_tuples`
   for raw writes, or `Authz.grant / revoke / grant_many / revoke_many` for
   the ergonomic form. Seed and multi-tenant examples use these; no direct
   HTTP calls are needed.
-- **`explain` / `bulk_enforce` live on `AuthzEngine`, not `Authz`.** Grab
-  `authz._engine` or keep the engine around if you need them — see
-  `07_explain_and_bulk.py`.
+- **`explain` is on `AuthzEngine`, not `Authz`**, so keep the engine around if
+  you need it. `bulk_enforce` is on both: `Authz` takes
+  `(action, user, resource)` tuples and the engine takes `AuthzRequest`s.
 

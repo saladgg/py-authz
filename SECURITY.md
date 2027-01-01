@@ -2,9 +2,9 @@
 
 ## Supported versions
 
-py-authz is pre-1.0-in-spirit (actively developed, API may still shift
-between minor versions per the [Release Process](README.md#release-process)).
-Only the latest published release on the
+py-authz is actively developed, and behaviour can change between minor
+versions; [`docs/upgrading.md`](docs/upgrading.md) lists what to check.
+Only the latest release on the
 [Releases page](https://github.com/saladgg/py-authz/releases) is
 supported with security fixes.
 

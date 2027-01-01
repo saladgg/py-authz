@@ -8,19 +8,12 @@ possible snippet, see the [Quickstart in the root README](../README.md#quickstar
 
 ## 1. Install
 
-Requires **Python 3.12+**.
+Runs on **Python 3.12 to 3.15** (3.15 recommended). py-authz isn't on PyPI
+yet: install a release from Git as shown in the
+[README](../README.md#installation), which also lists the extras.
 
-```bash
-# Core only
-pip install py-authz
-
-# Or with the extras you plan to use
-pip install "py-authz[fastapi,redis,postgres,cli]"
-# or everything:
-pip install "py-authz[all]"
-```
-
-Using [`uv`](https://github.com/astral-sh/uv) for development:
+To work on py-authz itself, or run the examples, clone the repository and use
+[`uv`](https://github.com/astral-sh/uv):
 
 ```bash
 make venv          # .venv with Python 3.15
@@ -28,7 +21,7 @@ make install-dev
 ```
 
 The core has minimal dependencies (`httpx`, `attrs`, `anyio`). Everything
-else — FastAPI, Redis, Postgres, Keycloak JWT — is an optional extra and is
+else — web frameworks, Redis, Postgres, JWT validation — is an optional extra and is
 loaded lazily with a helpful `ImportError` message if missing.
 
 ---
@@ -43,9 +36,8 @@ docker compose up -d openfga
 curl http://localhost:8082/healthz
 ```
 
-> The compose service uses OpenFGA's in-memory datastore, so it loses all data
-> on container restart. For persistence, configure a Postgres-backed OpenFGA
-> instance (outside the scope of this doc).
+> It also starts the Postgres that OpenFGA keeps its data in, so stores and
+> tuples survive a restart. `docker compose down -v` deletes them.
 
 ---
 
@@ -211,17 +203,24 @@ net for every authorization failure.
 - **FastAPI** — protect routes declaratively with `require_fastapi` or
   `require_dependency`. See the [FastAPI section of the README](../README.md#fastapi-integration)
   and [`examples/04_fastapi_app.py`](../examples/04_fastapi_app.py).
+- **Django, Flask and other synchronous code** — use `SyncAuthz` and the
+  [framework adapters](../README.md#synchronous-code-django-flask-scripts).
+- **Testing** — `py_authz.testkit.make_fake_authz()` runs your models in
+  memory. See [`examples/10_unit_testing.py`](../examples/10_unit_testing.py).
 - **Keycloak** — plug `KeycloakAuthMiddleware` in front of your app and every
   request gets an `Identity` on `request.state.user`. See
   [`examples/05_keycloak_fastapi.py`](../examples/05_keycloak_fastapi.py).
 - **Caching** — pass an `InMemoryCache` or `RedisCache` to the engine.
-  Cache keys are deterministic (`<user>:<action>:<type>:<id>`) so invalidation
-  is straightforward. See [`examples/03_caching.py`](../examples/03_caching.py).
+  `grant` and `revoke` invalidate what they change; for writes made elsewhere,
+  poll `authz.invalidate_from_changes()`. See the
+  [Caching section of the README](../README.md#caching) and [`examples/03_caching.py`](../examples/03_caching.py).
 - **Multi-tenant** — use `MultiTenantAuthz` to isolate stores per tenant with
   optional auto-provisioning. See [`examples/06_multitenant.py`](../examples/06_multitenant.py).
 - **Explain / bulk** — `AuthzEngine.explain` returns the decision plus, when allowed, the
   relation path that grants it (built from OpenFGA `/expand`);
-  `AuthzEngine.bulk_enforce` checks N requests concurrently. See
+  `Authz.bulk_enforce` checks many at once and returns results in input order. See
   [`examples/07_explain_and_bulk.py`](../examples/07_explain_and_bulk.py).
+- **Operating it** — [`control_plane.md`](control_plane.md) sets up the
+  management API and its web panel.
 - **Architecture** — read [`architecture.md`](architecture.md) for the
   request lifecycle and how each extension point plugs in.

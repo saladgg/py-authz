@@ -26,10 +26,15 @@ stack, creating the RBAC store, break-glass bootstrap) — this file only covers
   re-checks authorization server-side regardless.
 - **Mutations** go through Server Actions (`lib/actions.ts`), not client-side `fetch` — each one calls
   the control-plane API server-side and revalidates the relevant page.
+- **Time-outs**: the panel gives up on the API after 10 seconds when reading and 60 when changing
+  something, and says so on the page. Operator and service-account names are kept for a minute
+  (`lib/name-cache.ts`).
+- **Types** in `lib/api-schema/` are generated from the API's OpenAPI schema (`make openapi`). Don't
+  edit them.
 
 ## Running it
 
-From the repo root:
+You need Node 26, pnpm 12, Docker and [`uv`](https://github.com/astral-sh/uv). From the repo root:
 
 ```bash
 make setup      # once: dependencies and Playwright's browser
@@ -68,7 +73,7 @@ Requires the control-plane API running (`docs/control_plane.md` §6) and the dev
 ```bash
 pnpm build      # production build
 pnpm lint       # eslint
-pnpm typecheck  # tsc --noEmit
+pnpm typecheck  # next typegen + tsc --noEmit
 pnpm test       # vitest (lib/ + route handlers)
 ```
 
@@ -108,20 +113,28 @@ in light and dark mode, and at phone width.
 ```
 src/
 ├── app/
-│   ├── api/auth/{login,callback,logout}/route.ts   # OIDC flow (server-only)
-│   ├── api/export/audit-logs/route.ts              # CSV/JSON download
-│   ├── api/onboarding/{template,jobs/[jobId]}/      # template download, job polling
-│   ├── login/page.tsx
-│   ├── (app)/                                       # protected route group (no URL segment)
-│   │   ├── layout.tsx                               # real auth check + nav
-│   │   ├── dashboard/, tenants/, onboarding/, models/, migrations/
-│   │   ├── service-accounts/, operators/, audit/, explorer/, cache/
+│   ├── api/auth/{login,callback,logout}/      # OIDC flow (server-only)
+│   ├── api/export/audit-logs/                 # CSV/JSON download
+│   ├── api/onboarding/{template,jobs/[jobId]}/  # template download, job polling
+│   ├── api/migrations/[jobId]/                # job polling
+│   ├── api/roles/, api/tenants/[tenantId]/tuples/  # lists the browser reloads
+│   ├── login/
+│   └── (app)/                                 # protected route group (no URL segment)
+│       ├── layout.tsx                         # real auth check + nav
+│       ├── dashboard/, tenants/, onboarding/, models/, migrations/
+│       └── service-accounts/, operators/, audit/, explorer/, cache/
 ├── components/
-│   ├── ui/                                          # shadcn-generated primitives
-│   └── app/                                         # DataTable, ConfirmDialog, SecretRevealOnce, ...
+│   ├── ui/                                    # shadcn-generated primitives
+│   └── app/                                   # DataTable, ConfirmDialog, SecretRevealOnce, ...
 ├── lib/
-│   ├── session.ts, crypto.ts, oidc.ts                # BFF session
-│   ├── api.ts, actions.ts                            # control-plane API client + Server Actions
-│   ├── types.ts, rbac.ts                             # shared types, role-chain helper
-└── proxy.ts                                          # optimistic route gate
+│   ├── session.ts, crypto.ts, oidc.ts         # BFF session
+│   ├── security-headers.ts                    # CSP and the rest
+│   ├── api.ts, actions.ts                     # control-plane API client + Server Actions
+│   ├── api-schema/, types.ts                  # generated API types, and names for them
+│   ├── operators.ts, name-cache.ts            # names for operators and service accounts
+│   ├── errors.ts, error-messages.ts           # API errors, and what the user is told
+│   └── rbac.ts                                # role-chain helper
+└── proxy.ts                                   # optimistic route gate, security headers
+e2e/                                           # Playwright tests and their throwaway stack
+openapi.json, openapi-ts.config.ts             # the API's schema and the type generator
 ```

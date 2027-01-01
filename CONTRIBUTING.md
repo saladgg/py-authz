@@ -6,24 +6,35 @@ used to live in the README's "Development" section.
 
 ## Setup
 
+You need [`uv`](https://github.com/astral-sh/uv), which also installs Python
+3.15, and Docker for the live and browser tests. The control panel needs Node 26
+and pnpm 12.
+
 ```bash
-make venv            # .venv with Python 3.15 (via uv)
-make install-dev     # install all dependencies including dev tools
-make setup           # both of the above, plus the panel and Playwright's browser
+make setup           # Python and panel dependencies, and Playwright's browser
 make dev             # API + panel with demo data: http://localhost:3001, alice/alice
 make otp             # the 2FA code it asks for
+```
+
+For the library alone, `make install-dev` is enough. `make help` lists every
+target; these are the ones you'll use most:
+
+```bash
 make format          # ruff format + ruff check --fix
-make format-check    # ruff format --check
 make lint            # ruff check + mypy
-make check-dist      # build the wheel, assert extras / py.typed / SQL files ship
 make test            # pytest with coverage
+make test-py         # unit suite on Python 3.14; PY=3.12 (or 3.13, 3.15) for another
 make check           # everything CI's lint-test job runs, in one shot
-make test-py         # unit suite on Python 3.14 too (CI's matrix), PY=... to override
 make test-integration  # start the docker-compose stack, run tests/live
 make test-live       # rerun tests/live against an already-running stack
 make panel-check     # everything CI's control-panel job runs
+make panel-e2e       # Playwright against the real stack (needs make services-up)
+make panel-e2e-watch # the same, in a browser you can follow
 make check-all       # check + panel-check
 ```
+
+After changing a control-plane route's request or response, run `make openapi`
+and commit the files it writes; CI fails when they're stale.
 
 Pre-commit hooks run `ruff` (lint, with `--fix`), `ruff format`,
 `end-of-file-fixer`, `trailing-whitespace`, and `gitleaks` (secret
@@ -31,7 +42,8 @@ scanning) on commit. Install them once with `uv run pre-commit install`.
 
 ## Conventions
 
-- Async-only — every public method is a coroutine.
+- Async-first — I/O methods are coroutines. `SyncAuthz` exposes them to
+  synchronous code, so don't add separate sync versions.
 - Line length 100, ruff rules `E, F, I, UP, B, C4, SIM, S` (`S` = bandit-equivalent; `make lint` runs `ruff check` + mypy).
 - All custom exceptions inherit from `AuthzError` in
   [`core/exceptions.py`](py_authz/core/exceptions.py).
@@ -44,7 +56,8 @@ scanning) on commit. Install them once with `uv run pre-commit install`.
 ## Testing
 
 ```bash
-# Full suite + coverage (mocked/unit — no external services needed)
+# Full suite (mocked/unit — no external services needed). Fails below 100%
+# coverage of py_authz/, branches included
 make test
 
 # Single file
@@ -61,7 +74,10 @@ make test-integration
 `Identity`/`Resource` fixtures, and an `AuthzEngine` wired to an
 in-memory cache for fast unit tests. `tests/live/` exercises the same
 code paths against real infrastructure and is skip-gated when that
-infrastructure isn't reachable — see `make test-integration` above.
+infrastructure isn't configured — see `make test-integration` above.
+
+Changes to the control panel or Keycloak's sign-in pages need a Playwright test
+in `control-panel/e2e/`.
 
 ## Submitting a change
 
@@ -69,10 +85,12 @@ infrastructure isn't reachable — see `make test-integration` above.
 2. Make your change, with tests — a change to `py_authz/` with no
    accompanying test is the most common reason a PR gets asked for a
    revision.
-3. Run `make format`, `make lint`, and `make test` locally before
-   opening the PR; CI runs the same checks (plus `tests/live/`) on every
+3. If it can break or surprise an existing deployment, add it under
+   "Unreleased" in [`docs/upgrading.md`](docs/upgrading.md).
+4. Run `make format` and `make check` (and `make panel-check` if you touched
+   the panel) before opening the PR; CI runs the same checks (plus `tests/live/`) on every
    push and pull request.
-4. Use [Conventional Commits](https://www.conventionalcommits.org) for
+5. Use [Conventional Commits](https://www.conventionalcommits.org) for
    your commit messages/PR title — `feat:`/`fix:`/`perf:`/`refactor:`
    etc. This isn't just style: merges to `main` are released
    automatically via

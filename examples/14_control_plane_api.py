@@ -4,10 +4,9 @@
 walkthrough this file is the runnable half of).
 
 Unlike every other numbered example, this isn't an *end-user*-facing
-authorization check — it's the admin surface described in
-`docs/todos/09_control_panel.md`: tenant CRUD, model sync, migrations,
-service accounts, audit querying, cache stats, all as an HTTP API a
-Next.js frontend (not yet built — see that backlog's Tier 3) or a plain
+authorization check — it's the admin surface: tenant CRUD and onboarding,
+model sync, migrations, service accounts, audit querying, cache stats, all
+as an HTTP API that the Next.js frontend in `control-panel/` or a plain
 `curl`/`httpx` script can drive.
 
 `create_app()` reads `ControlPlaneSettings.from_env()` — every env var it
